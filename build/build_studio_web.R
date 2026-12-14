@@ -69,12 +69,22 @@ local({
   if (dir.exists(out_dir)) unlink(out_dir, recursive = TRUE)
   shinylive::export(app_dir, out_dir, quiet = TRUE)
 
-  # Name the browser tab SurveyStudio. Shinylive's default is "Shiny App".
-  # The package sets no page title until 0.4.4.
+  # The app runs in a frame, so the browser tab shows the page around it.
+  # Name that page as the package names its app (SurveyStudio from 0.4.4,
+  # where the app sets its own title), and give it the package's icon.
   index <- file.path(out_dir, "index.html")
   html <- readLines(index, warn = FALSE)
   if (sum(grepl("<title>Shiny App</title>", html, fixed = TRUE)) != 1) stop("page title not found in ", index)
-  writeLines(sub("<title>Shiny App</title>", "<title>SurveyStudio</title>", html, fixed = TRUE), index)
+  html <- sub("<title>Shiny App</title>", "<title>SurveyStudio</title>", html, fixed = TRUE)
+  icon <- system.file("shiny", "www", "surveyframe-shiny-square-icon.png", package = "surveyframe")
+  if (nzchar(icon)) {
+    file.copy(icon, file.path(out_dir, "favicon.png"), overwrite = TRUE)
+    file.copy(icon, file.path(out_dir, "favicon.ico"), overwrite = TRUE)
+    html <- sub("<title>SurveyStudio</title>",
+                "<title>SurveyStudio</title><link rel=\"icon\" type=\"image/png\" href=\"favicon.png\">",
+                html, fixed = TRUE)
+  }
+  writeLines(html, index)
 
   # Confirm the bundled surveyframe is the one just installed.
   pkg_root <- file.path(out_dir, "shinylive", "webr", "packages")

@@ -137,16 +137,12 @@ record("2 screens", "sidebar lists screens", length(tabs) >= 8, paste(tabs, coll
 plan_note_seen <- NA
 for (tab in tabs) {
   frame_js(sprintf("var a=d.querySelector('a[data-tab=\"%s\"]');a.click();return true", tab))
-  # The first screen that runs the plan shows the running line.
+  # The first screen that runs the plan: how long it takes to finish.
   if (tab %in% c("analysis", "export") && is.na(plan_note_seen)) {
-    plan_note_seen <- !is.na(wait_for(function() isTRUE(frame_js(
-      "var n=d.querySelector('.sfweb-running');return !!n && n.style.display!=='none' && n.offsetParent!==null")),
-      timeout = 10, every = 0.3))
+    plan_note_seen <- TRUE
     t_plan <- wait_idle(timeout = 180)
-    # A plan done in under 2 s needs no running line.
-    record("2 screens", "plan-running line shows while the plan runs",
-           plan_note_seen || isTRUE(t_plan < 2),
-           sprintf("on %s, plan done in about %.0f s", tab, t_plan %||% NA))
+    record("2 screens", "analysis plan finishes",
+           !is.na(t_plan), sprintf("on %s, plan done in about %.0f s", tab, t_plan %||% NA))
   }
   Sys.sleep(1)
   wait_idle()
@@ -259,10 +255,15 @@ record("5 autosave", "restored questionnaire is the uploaded one", !is.na(t_titl
 
 # == 6. Start again ============================================================
 cat("\n6. Start again\n")
-foot <- frame_js("var f=d.getElementById('sfweb-foot');return f?f.innerText:''") %||% ""
-record("6 reset", "footer names the surveyframe version",
-       grepl("Preview: SurveyStudio [0-9.]+, as on CRAN", foot), foot)
-invisible(frame_js("w.confirm=function(){return true};d.getElementById('sfweb-reset').click();return true"))
+# The links sit in the side menu or in the More actions menu, whichever
+# shows at this size, and cover none of the page.
+foot <- frame_js(paste0(
+  "var f=d.getElementById('sfweb-foot');var m=d.getElementById('sfweb-menu-cran');",
+  "var where=f&&f.offsetParent!==null?(f.closest('#studio_sidebar')?'side menu':'corner'):",
+  "(m?'more menu':'none');return where")) %||% "none"
+record("6 reset", "CRAN and Start again links are in a menu",
+       foot %in% c("side menu", "more menu"), foot)
+invisible(frame_js("w.confirm=function(){return true};d.querySelector('.sfweb-reset').click();return true"))
 Sys.sleep(3)
 invisible(open_page(""))
 Sys.sleep(5)

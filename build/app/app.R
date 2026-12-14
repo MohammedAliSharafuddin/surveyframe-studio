@@ -1,27 +1,17 @@
 # build/app/app.R
 # Browser SurveyStudio: the wrapper that build/build_studio_web.R exports with
-# Shinylive. It runs SurveyStudio from the bundled surveyframe and adds 6
+# Shinylive. It runs SurveyStudio from the bundled surveyframe and adds 4
 # things the package app does not have:
-#   1. ?demo=<name> on the page address opens that demo with its responses.
-#      With no demo the app starts blank on Design, ready to build. The
-#      package opens on Open Questionnaire, which assumes a returning user
-#      with a file (0.4.4 adds a start screen, then this goes back to it).
+#   1. ?demo=<name> on the page address opens that demo with its responses,
+#      as the start screen's demo button does.
 #   2. Autosave through shinyStorePlus. The work (questionnaire, responses,
 #      builder state and screen) is kept in the browser's IndexedDB, one
 #      store per entry point, and comes back after a reload.
-#   3. A footer naming the surveyframe version (the same as on CRAN) with a
-#      "Start again" link that clears the saved work and reloads.
+#   3. A link to the package on CRAN and a "Start again" link that clears the
+#      saved work and reloads. They sit in the side menu from 900 px and in
+#      the More actions menu below it.
 #   4. Download source (.zip) through the zip package. Studio calls
 #      utils::zip(), which runs a zip program webR does not have.
-#   6. A questionnaire made from a blank start stays savable. Studio
-#      rebuilds the open questionnaire from the builder's state and stamps
-#      a fresh created_at when the state has none, so the content no longer
-#      matched the hash it was read with: Design was blocked, Save to Studio
-#      disabled and the .sframe download failed. Stopgap for 0.4.4.
-#   5. A line saying the analysis plan is running, on Analyse and Report,
-#      while their results compute. The first run takes about 13 s in the
-#      browser on two_group, and the package shows a blank card meanwhile.
-#      Stopgap until surveyframe 0.4.4 is on CRAN.
 # The app state lives in the server's local `rv`, so the wrapper appends a
 # call to its own hook at the end of the Studio server function.
 
@@ -49,22 +39,6 @@ sys.source(file.path(app_path, "app.R"), envir = studio_env)
 if (dir.exists(file.path(app_path, "www"))) {
   shiny::addResourcePath("sfstudio", file.path(app_path, "www"))
 }
-# A blank-start questionnaire has no created_at. Rebuilding it must not
-# stamp one, or it stops matching the text it was read from (item 6 above).
-studio_validate_draft <- studio_env$builder_validate_draft
-studio_env$builder_validate_draft <- function(meta, ..., origin = NULL) {
-  out <- studio_validate_draft(meta = meta, ..., origin = origin)
-  if (is.null(meta$created_at) && !is.null(origin) && !is.null(out$instrument)) {
-    out$instrument$meta$created_at <- NULL
-    # The .sframe download reads this, so it is worked out again on the
-    # questionnaire as it now is.
-    if (isTRUE(out$valid)) {
-      out$revision_problem <- surveyframe:::sframe_builder_revision_problem(out$instrument)
-    }
-  }
-  out
-}
-
 # Optional packages the browser build needs: psych for reliability and EFA,
 # MASS and nnet for the ordinal and multinomial models. Named here so
 # Shinylive installs them. They are attached by surveyframe as it needs them.
@@ -171,8 +145,17 @@ sfweb_hook <- function(env) {
         rv$instrument <- d$instrument
         rv$responses <- d$responses
         rv$open_verification <- "r"
+        # The same state the start screen's demo button sets, so the demo
+        # banner shows and the questionnaire is locked.
+        rv$demo <- demo
+        rv$locked <- TRUE
+        rv$saved_path <- NULL
+        rv$session_only <- FALSE
+        if (exists("sframe_studio_written_hashes", envir = env, inherits = TRUE)) {
+          rv$written <- get("sframe_studio_written_hashes", envir = env)(d$instrument)
+        }
         sync_builder_inputs(rv$builder)
-        switch_tab(if (is.null(d$responses)) "preview" else "dashboard")
+        switch_tab(if (is.null(d$responses)) "design" else "dashboard")
         entry <- demo
       } else {
         showNotification(
@@ -235,22 +218,17 @@ assign("sfweb_hook", sfweb_hook, envir = studio_env)
 sfweb_head <- tags$head(
   tags$style(HTML("
     #sfweb-store { display: none; }
-    .sfweb-running { margin: 0 0 12px; padding: 10px 14px; border-radius: 6px;
-      background: #e8f3f1; color: #134e48; border-left: 4px solid #1f7a6e;
-      font-size: 14px; }
-    .sfweb-running .sfweb-spin { display: inline-block; width: 12px; height: 12px;
-      margin-right: 8px; border: 2px solid #1f7a6e; border-right-color: transparent;
-      border-radius: 50%; animation: sfweb-spin .8s linear infinite; vertical-align: -1px; }
-    @keyframes sfweb-spin { to { transform: rotate(360deg); } }
+    /* The links sit in the side menu from 900 px, where the menu shows its
+       labels, and in the More actions menu otherwise. With neither menu on
+       the page they keep to the corner. */
     #sfweb-foot { position: fixed; right: 12px; bottom: 8px; z-index: 2000;
       font-size: 12px; color: #555; background: rgba(255,255,255,.85);
       padding: 2px 8px; border-radius: 4px; }
     #sfweb-foot a { color: #555; text-decoration: underline; }
-    /* On a phone the footer closes the page, where it covers nothing. */
-    @media (max-width: 700px) {
-      #sfweb-foot { position: static; display: block; text-align: center;
-        margin: 16px auto 12px; background: none; }
-    }
+    #sfweb-foot.sfweb-side { position: static; z-index: auto; background: none;
+      padding: 0 20px 16px; border-radius: 0; color: var(--sf-nav-muted, #9aa); }
+    #sfweb-foot.sfweb-side a { color: inherit; }
+    #sfweb-foot.sfweb-hidden, .sfweb-menu-item.sfweb-hidden { display: none; }
   ")),
   tags$script(HTML("
     (function () {
@@ -273,42 +251,49 @@ sfweb_head <- tags$head(
       Shiny.addCustomMessageHandler('sfweb-restored', function (x) {
         document.body.setAttribute('data-sfweb-restored', 'true');
       });
-      // While the plan runs, the results output is marked recalculating.
-      // A line above it says what is happening and counts the seconds.
-      var WATCH = { 'screen-analysis': 'analysis_results_row',
-                    'screen-export': 'export_interpretations_ui' };
-      var started = {};
-      setInterval(function () {
-        var busy = document.documentElement.classList.contains('shiny-busy');
-        Object.keys(WATCH).forEach(function (screenId) {
-          var screen = document.getElementById(screenId);
-          var out = document.getElementById(WATCH[screenId]);
-          if (!screen || !out) return;
-          var note = document.getElementById('sfweb-running-' + screenId);
-          var waiting = busy && screen.classList.contains('active') &&
-            out.classList.contains('recalculating');
-          if (!waiting) {
-            if (note) note.style.display = 'none';
-            delete started[screenId];
-            return;
-          }
-          if (!started[screenId]) started[screenId] = Date.now();
-          if (!note) {
-            note = document.createElement('div');
-            note.id = 'sfweb-running-' + screenId;
-            note.className = 'sfweb-running';
-            note.setAttribute('role', 'status');
-            note.setAttribute('aria-live', 'polite');
-            out.parentNode.insertBefore(note, out);
-          }
-          var secs = Math.round((Date.now() - started[screenId]) / 1000);
-          note.innerHTML = '<span class=sfweb-spin></span>' +
-            'Running your analysis plan in your browser (' + secs + ' s). ' +
-            'The first run takes up to 20 seconds. Opening the results again is quicker.';
-          note.style.display = '';
-        });
-      }, 300);
-      $(document).on('click', '#sfweb-reset', function (ev) {
+      // The CRAN and Start again links: in the side menu when it shows
+      // its labels, in the More actions menu otherwise.
+      function placeLinks() {
+        var foot = document.getElementById('sfweb-foot');
+        if (!foot) return;
+        var side = document.getElementById('studio_sidebar');
+        var menu = document.getElementById('studio_more_menu');
+        if (menu && !document.getElementById('sfweb-menu-cran')) {
+          [['sfweb-menu-cran', 'https://cran.r-project.org/package=surveyframe', 'surveyframe on CRAN'],
+           ['sfweb-menu-reset', '#', 'Start again']].forEach(function (x) {
+            var li = document.createElement('li');
+            li.setAttribute('role', 'none');
+            li.className = 'sfweb-menu-item sfweb-hidden';
+            var a = document.createElement('a');
+            a.id = x[0];
+            a.href = x[1];
+            a.setAttribute('role', 'menuitem');
+            if (x[0] === 'sfweb-menu-cran') { a.target = '_blank'; a.rel = 'noopener'; }
+            else a.className = 'sfweb-reset';
+            a.textContent = x[2];
+            li.appendChild(a);
+            menu.appendChild(li);
+          });
+        }
+        var sideOpen = side && side.offsetParent !== null && side.offsetWidth >= 160;
+        var items = document.querySelectorAll('.sfweb-menu-item');
+        if (sideOpen) {
+          if (foot.parentNode !== side) side.appendChild(foot);
+          foot.className = 'sfweb-side';
+        } else if (menu) {
+          foot.className = 'sfweb-hidden';
+        } else {
+          if (foot.parentNode !== document.body) document.body.appendChild(foot);
+          foot.className = '';
+        }
+        for (var i = 0; i < items.length; i++) {
+          items[i].classList.toggle('sfweb-hidden', !!sideOpen || !menu);
+        }
+      }
+      $(document).on('shiny:connected', placeLinks);
+      $(window).on('resize', placeLinks);
+      setInterval(placeLinks, 1000);
+      $(document).on('click', '.sfweb-reset', function (ev) {
         ev.preventDefault();
         if (!window.confirm('Clear the work saved in this browser and start again?')) return;
         var name = 'app' + hashCode(entry || '');
@@ -330,9 +315,9 @@ studio_ui <- function(req) {
     shinyStorePlus::initStore(),
     tags$div(id = "sfweb-store", textInput("sfweb_state", NULL, value = "")),
     tags$div(id = "sfweb-foot",
-      paste0("Preview: SurveyStudio ", utils::packageVersion("surveyframe"), ", as on"),
-      tags$a(href = "https://cran.r-project.org/package=surveyframe", target = "_blank", rel = "noopener", "CRAN"),
-      " | ", tags$a(id = "sfweb-reset", href = "#", "Start again"))
+      tags$a(href = "https://cran.r-project.org/package=surveyframe", target = "_blank",
+             rel = "noopener", "surveyframe on CRAN"),
+      " | ", tags$a(id = "sfweb-reset", class = "sfweb-reset", href = "#", "Start again"))
   )
 }
 
