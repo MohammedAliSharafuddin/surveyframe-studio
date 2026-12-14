@@ -43,11 +43,17 @@ jobs:
     env:
       SURVEYFRAME_REF: ${{ needs.ref.outputs.ref }}
     steps:
-      # build-rwasm runs its own webR container through docker, so the job
-      # runs on the runner itself.
+      # The package source is checked out first and built from the folder,
+      # so the build makes no GitHub API calls. build-rwasm runs its own
+      # webR container through docker, so the job runs on the runner itself.
+      - uses: actions/checkout@v5
+        with:
+          repository: MohammedAliSharafuddin/surveyframe
+          ref: ${{ env.SURVEYFRAME_REF }}
+          path: surveyframe-src
       - uses: r-wasm/actions/build-rwasm@v2
         with:
-          packages: github::MohammedAliSharafuddin/surveyframe@${{ env.SURVEYFRAME_REF }}
+          packages: local::./surveyframe-src
           repo-path: _wasm
       - name: List the built repository
         run: find _wasm -type f | head -50
