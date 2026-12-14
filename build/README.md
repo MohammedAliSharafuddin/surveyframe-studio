@@ -1,0 +1,3 @@
+This folder holds the source of the browser build of SurveyStudio: the wrapper app in `app/`, the build script, the browser test, the Report timing script and the screen walk in `walkthrough/`.
+GitHub Pages serves the root of the `main` branch as studio.surveyframe.org, so a change in this folder or on a `fix/**` branch leaves the live site as it is.
+To build and test locally from the repository root, run `Rscript build/build_studio_web.R`, serve `build/site/` with `Rscript -e 'httpuv::runStaticServer("build/site", port = 8765)'`, then run `Rscript build/test_studio_web.R http://127.0.0.1:8765/`.

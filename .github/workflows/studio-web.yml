@@ -1,0 +1,170 @@
+name: studio-web
+
+run-name: studio-web build and walk (surveyframe ${{ inputs.surveyframe_ref || 'cran' }})
+
+on:
+  push:
+    branches: ['fix/**']
+  workflow_dispatch:
+    inputs:
+      surveyframe_ref:
+        description: 'surveyframe to bundle: cran, or a branch, tag or SHA of MohammedAliSharafuddin/surveyframe'
+        required: false
+        default: 'cran'
+
+permissions:
+  contents: read
+
+env:
+  SURVEYFRAME_REF: ${{ inputs.surveyframe_ref || 'cran' }}
+
+jobs:
+  wasm:
+    name: webR binary of surveyframe
+    if: ${{ (inputs.surveyframe_ref || 'cran') != 'cran' }}
+    runs-on: ubuntu-latest
+    container: ghcr.io/r-wasm/webr:main
+    steps:
+      - name: webR and R versions
+        run: |
+          R --version | head -1
+          ls /opt/webr 2>/dev/null | head -20 || true
+      - uses: r-wasm/actions/build-rwasm@v2
+        with:
+          packages: github::MohammedAliSharafuddin/surveyframe@${{ env.SURVEYFRAME_REF }}
+          repo-path: _wasm
+      - name: List the built repository
+        run: find _wasm -type f | head -50
+      - uses: actions/upload-artifact@v4
+        with:
+          name: surveyframe-wasm
+          path: _wasm
+          retention-days: 7
+
+  build:
+    name: Build the site
+    needs: wasm
+    if: ${{ always() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::shinylive
+            any::httpuv
+            any::jsonlite
+            any::shiny
+            any::zip
+            any::psych
+            any::MASS
+            any::nnet
+            any::shinyStorePlus
+            any::surveyframe
+      - uses: actions/download-artifact@v4
+        if: ${{ env.SURVEYFRAME_REF != 'cran' }}
+        with:
+          name: surveyframe-wasm
+          path: _wasm
+      - name: Build
+        run: |
+          if [ "$SURVEYFRAME_REF" = "cran" ]; then
+            Rscript build/build_studio_web.R site
+          else
+            Rscript build/build_studio_web.R site --surveyframe-ref="$SURVEYFRAME_REF" --wasm-repo=_wasm
+          fi
+          cat site/surveyframe-version.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: site
+          retention-days: 7
+
+  test:
+    name: Browser test and Report timing
+    needs: build
+    if: ${{ always() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::chromote
+            any::jsonlite
+            any::httpuv
+            any::processx
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: site
+      - name: Serve the site on 127.0.0.1
+        run: |
+          nohup Rscript -e 'httpuv::runStaticServer("site", host = "127.0.0.1", port = 8765, browse = FALSE)' > server.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8765/ > /dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:8765/surveyframe-version.txt
+      - name: Time the first Report run of two_group at 1366x768
+        run: Rscript build/time_report.R http://127.0.0.1:8765/ --demo=two_group --size=1366x768 --out=timing.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: timing
+          path: timing.json
+          if-no-files-found: warn
+      - name: Browser test
+        if: ${{ always() }}
+        run: Rscript build/test_studio_web.R http://127.0.0.1:8765/
+
+  walk:
+    name: Screen walk ${{ matrix.size }}${{ matrix.touch && ' touch' || '' }}${{ matrix.dpr != 1 && format(' DPR {0}', matrix.dpr) || '' }}
+    needs: build
+    if: ${{ always() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { size: 390x844,   touch: true,  dpr: 1 }
+          - { size: 768x1024,  touch: true,  dpr: 1 }
+          - { size: 820x1180,  touch: true,  dpr: 1 }
+          - { size: 1024x768,  touch: true,  dpr: 1 }
+          - { size: 1366x768,  touch: false, dpr: 1 }
+          - { size: 1920x1080, touch: false, dpr: 1 }
+          - { size: 1280x720,  touch: false, dpr: 2 }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::chromote
+            any::jsonlite
+            any::httpuv
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: site
+      - name: Serve the site on 127.0.0.1
+        run: |
+          nohup Rscript -e 'httpuv::runStaticServer("site", host = "127.0.0.1", port = 8765, browse = FALSE)' > server.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8765/ > /dev/null && break; sleep 1; done
+      - name: Walk every screen
+        run: |
+          Rscript build/walkthrough/pass1.R --size=${{ matrix.size }} ${{ matrix.touch && '--touch' || '' }} --dpr=${{ matrix.dpr }} --out=out http://127.0.0.1:8765/
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: walk-${{ matrix.size }}${{ matrix.dpr != 1 && format('-dpr{0}', matrix.dpr) || '' }}
+          path: out
+          if-no-files-found: warn
