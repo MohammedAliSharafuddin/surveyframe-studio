@@ -1,6 +1,6 @@
 name: studio-web
 
-run-name: studio-web build and walk (surveyframe ${{ inputs.surveyframe_ref || 'cran' }})
+run-name: studio-web build and walk (${{ inputs.surveyframe_ref || github.ref_name }})
 
 on:
   push:
@@ -15,15 +15,34 @@ on:
 permissions:
   contents: read
 
-env:
-  SURVEYFRAME_REF: ${{ inputs.surveyframe_ref || 'cran' }}
-
 jobs:
+  ref:
+    name: Choose the surveyframe source
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.pick.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v5
+      # A dispatch names the ref in its input. A push reads build/surveyframe-ref,
+      # which holds cran or a git ref of MohammedAliSharafuddin/surveyframe.
+      - id: pick
+        env:
+          INPUT_REF: ${{ inputs.surveyframe_ref }}
+        run: |
+          ref="$INPUT_REF"
+          if [ -z "$ref" ] && [ -f build/surveyframe-ref ]; then ref=$(head -n 1 build/surveyframe-ref | tr -d '[:space:]'); fi
+          if [ -z "$ref" ]; then ref=cran; fi
+          echo "surveyframe source: $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
   wasm:
     name: webR binary of surveyframe
-    if: ${{ (inputs.surveyframe_ref || 'cran') != 'cran' }}
+    needs: ref
+    if: ${{ needs.ref.outputs.ref != 'cran' }}
     runs-on: ubuntu-latest
     container: ghcr.io/r-wasm/webr:main
+    env:
+      SURVEYFRAME_REF: ${{ needs.ref.outputs.ref }}
     steps:
       - name: webR and R versions
         run: |
@@ -43,9 +62,11 @@ jobs:
 
   build:
     name: Build the site
-    needs: wasm
-    if: ${{ always() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
+    needs: [ref, wasm]
+    if: ${{ always() && needs.ref.result == 'success' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     runs-on: ubuntu-latest
+    env:
+      SURVEYFRAME_REF: ${{ needs.ref.outputs.ref }}
     steps:
       - uses: actions/checkout@v5
       - uses: r-lib/actions/setup-r@v2
