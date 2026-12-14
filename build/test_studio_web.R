@@ -256,13 +256,17 @@ record("5 autosave", "restored questionnaire is the uploaded one", !is.na(t_titl
 # == 6. Start again ============================================================
 cat("\n6. Start again\n")
 # The links sit in the side menu or in the More actions menu, whichever
-# shows at this size, and cover none of the page.
+# shows at this size. A surveyframe with no More actions menu (0.4.3)
+# keeps them in the corner.
 foot <- frame_js(paste0(
   "var f=d.getElementById('sfweb-foot');var m=d.getElementById('sfweb-menu-cran');",
-  "var where=f&&f.offsetParent!==null?(f.closest('#studio_sidebar')?'side menu':'corner'):",
-  "(m?'more menu':'none');return where")) %||% "none"
+  "var shown=f&&f.getClientRects().length>0;",
+  "if(shown&&f.closest('#studio_sidebar'))return 'side menu';",
+  "if(m&&!m.parentNode.classList.contains('sfweb-hidden'))return 'more menu';",
+  "if(shown&&!d.getElementById('studio_more_menu'))return 'corner, no More actions menu';",
+  "return 'none'")) %||% "none"
 record("6 reset", "CRAN and Start again links are in a menu",
-       foot %in% c("side menu", "more menu"), foot)
+       foot %in% c("side menu", "more menu", "corner, no More actions menu"), foot)
 invisible(frame_js("w.confirm=function(){return true};d.querySelector('.sfweb-reset').click();return true"))
 Sys.sleep(3)
 invisible(open_page(""))
