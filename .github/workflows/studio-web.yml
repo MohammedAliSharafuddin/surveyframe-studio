@@ -40,14 +40,11 @@ jobs:
     needs: ref
     if: ${{ needs.ref.outputs.ref != 'cran' }}
     runs-on: ubuntu-latest
-    container: ghcr.io/r-wasm/webr:main
     env:
       SURVEYFRAME_REF: ${{ needs.ref.outputs.ref }}
     steps:
-      - name: webR and R versions
-        run: |
-          R --version | head -1
-          ls /opt/webr 2>/dev/null | head -20 || true
+      # build-rwasm runs its own webR container through docker, so the job
+      # runs on the runner itself.
       - uses: r-wasm/actions/build-rwasm@v2
         with:
           packages: github::MohammedAliSharafuddin/surveyframe@${{ env.SURVEYFRAME_REF }}
