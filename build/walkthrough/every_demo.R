@@ -45,6 +45,7 @@ unlink(out, recursive = TRUE); dir.create(out, recursive = TRUE)
 
 dl_root <- file.path(out, "downloads")
 dir.create(dl_root)
+dir.create(file.path(out, "screens"))
 dl_log <- data.frame(demo = character(), screen = character(), link = character(),
                      result = character(), file = character(), bytes = numeric(),
                      seconds = numeric())
@@ -198,6 +199,9 @@ for (i in seq_along(demos)) {
         seen <- c(seen, tryCatch(unlist(run(red_js)), error = function(e) character()))
       }
     }
+    # Every screen is kept as a picture, so the walk can be looked through.
+    tryCatch(b$screenshot(file.path(out, "screens", sprintf("%s_%02d_%s.jpg", demo, match(s, screens), s)),
+                          wait_ = TRUE), error = function(e) NULL)
     if (length(seen)) {
       for (x in unique(seen)) note(demo, s, "RED", x)
       b$screenshot(file.path(out, sprintf("%s_%s.png", demo, s)), wait_ = TRUE)
