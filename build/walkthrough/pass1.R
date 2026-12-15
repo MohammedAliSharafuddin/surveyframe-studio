@@ -162,12 +162,47 @@ step <- function(name, expr) {
   b$screenshot(file.path(out, paste0(label, ".png")), wait_ = TRUE)
   invisible(ok)
 }
+# Press a download link as a person does, with a tap on a touch screen
+# and the mouse otherwise, and wait for the file in a download folder. A
+# fetch from the page can return the file while the browser's own download
+# of the same link fails, so each link is pressed as well as fetched.
+press_link <- function(id, file, limit = 120) {
+  dir <- file.path(out, "pressed", sub("[.][^.]*$", "", file))
+  unlink(dir, recursive = TRUE); dir.create(dir, recursive = TRUE)
+  b$Browser$setDownloadBehavior(behavior = "allow", downloadPath = normalizePath(dir),
+                                eventsEnabled = TRUE)
+  xy <- unlist(run(sprintf("var a=d.getElementById('%s');if(!a)throw new Error('no link %s');
+    a.scrollIntoView({block:'center'});var r=a.getBoundingClientRect(),f=F.getBoundingClientRect();
+    return [f.left+r.left+r.width/2,f.top+r.top+r.height/2]", id, id)))
+  if (touch) {
+    pt <- list(list(x = xy[1], y = xy[2]))
+    b$Input$dispatchTouchEvent(type = "touchStart", touchPoints = pt)
+    b$Input$dispatchTouchEvent(type = "touchEnd", touchPoints = list())
+  } else {
+    for (type in c("mouseMoved", "mousePressed", "mouseReleased"))
+      b$Input$dispatchMouseEvent(type = type, x = xy[1], y = xy[2], button = "left",
+                                 clickCount = if (type == "mouseMoved") 0L else 1L)
+  }
+  got <- character()
+  t <- wait_for(function() {
+    f <- list.files(dir, full.names = TRUE)
+    got <<- f[!grepl("[.]crdownload$", f) & file.size(f) > 0]
+    length(got) > 0
+  }, limit)
+  if (is.na(t)) stop(id, " was pressed and no file arrived in ", limit, " s")
+  head <- readChar(got[1], min(300, file.size(got[1])), useBytes = TRUE)
+  if (grepl("Couldn't find parent page|<title>404|^Not Found", head, useBytes = TRUE))
+    stop(id, " was pressed and the file holds an error page")
+  cat(sprintf("  pressed %s: %s, %d bytes in %.0f s\n", id, basename(got[1]), file.size(got[1]), t))
+  invisible(got[1])
+}
 fetch_link <- function(id, file) {
   r <- js(sprintf("(async function(){var w=document.querySelector('iframe').contentWindow;var a=w.document.getElementById('%s');
     if(!a||!a.href||a.href.endsWith('#'))return {status:0};var r=await w.fetch(a.href);var t=await r.text();
     return {status:r.status,text:t}})()", id), timeout = 300, await = TRUE)
   if (!identical(as.integer(r$status), 200L)) stop(id, " returned ", r$status)
   writeLines(r$text, file.path(out, file), useBytes = TRUE)
+  press_link(id, file)
   r$text
 }
 
@@ -402,6 +437,13 @@ step("download_after_worker_restart", {
   Sys.sleep(1)
   fetch_link("download_report_btn", "report_after_restart.html")
   cat("  the report downloads after the worker restarts\n")
+})
+# A page left open sits idle while a person reads, and the browser stops
+# the worker. Wait as a person would, then press the download again.
+step("download_after_idle", {
+  Sys.sleep(75)
+  press_link("download_report_btn", "report_after_idle.html")
+  cat("  the report downloads when pressed after 75 s idle\n")
 })
 # A new release replaces the service worker in an open page, and the new
 # worker had not seen the app, so a download came back 404. Register the
