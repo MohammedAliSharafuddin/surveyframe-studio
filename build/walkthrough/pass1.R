@@ -183,8 +183,10 @@ press_link <- function(id, file, limit = 120) {
       b$Input$dispatchMouseEvent(type = type, x = xy[1], y = xy[2], button = "left",
                                  clickCount = if (type == "mouseMoved") 0L else 1L)
   }
-  got <- character()
+  got <- character(); seen <- character()
   t <- wait_for(function() {
+    n <- tryCatch(run("return [...d.querySelectorAll('.shiny-notification')].map(z=>z.innerText.replace(/^\\W+/,'')).join(' | ')"), error = function(e) "")
+    if (is.character(n) && nzchar(n)) seen <<- unique(c(seen, n))
     f <- list.files(dir, full.names = TRUE)
     got <<- f[!grepl("[.]crdownload$", f) & file.size(f) > 0]
     length(got) > 0
@@ -194,6 +196,7 @@ press_link <- function(id, file, limit = 120) {
       var e=d.elementFromPoint(x,y);var n=[...d.querySelectorAll('.shiny-notification')].map(z=>z.innerText).join(' | ');
       return 'at point: '+(e?(e.tagName+'#'+e.id+'.'+e.className):'none')+'; link class: '+a.className+'; href: '+String(a.getAttribute('href')).slice(0,60)+'; notes: '+n",
       id, xy[1], xy[2])), error = function(e) conditionMessage(e))
+    cat("  notifications while waiting:", paste(seen, collapse = " || "), "\n")
     cat("  press diagnosis:", why, "\n  folder holds:", paste(list.files(dir, all.files = TRUE, no.. = TRUE), collapse = ", "), "\n")
     stop(id, " was pressed and no file arrived in ", limit, " s")
   }
@@ -363,7 +366,10 @@ step("plan_saved_to_studio", {
   st <- function() run("var s=d.getElementById('design_save');return {disabled:s.disabled, saved:d.getElementById('design_saved').offsetParent!==null, unsaved:d.getElementById('design_unsaved').offsetParent!==null, plan:B.S.analysis_plan.length}")
   cat("  before save:", toJSON(st(), auto_unbox = TRUE), "\n")
   run("d.getElementById('design_save').click();return 1")
-  t <- wait_for(function() grepl("Valid Questionnaire|\\(1\\.0\\.0\\) Saved", txt()), 60)
+  # The builder's own save state shows at every width. Studio's status
+  # panel sits in the closed Menu on a phone, where Shiny does not render it.
+  t <- wait_for(function() grepl("^Saved", run("return (BD.getElementById('saveSt')||{}).textContent||''")) ||
+                  grepl("Valid Questionnaire|\\(1\\.0\\.0\\) Saved", txt()), 60)
   if (is.na(t)) {
     cat("  design status:", gsub("\\s+", " ", run("var s=d.getElementById('design_status');return s?s.textContent:'none'")), "\n")
     cat("  notes:", run("return [...d.querySelectorAll('.shiny-notification')].map(z=>z.innerText).join(' | ')"), "\n")
@@ -388,7 +394,16 @@ step("report_plan_export", {
 # == Collect ===================================================================
 step("collect", {
   nav("collect")
-  fetch_link("collect_survey_dl", "survey.html"); fetch_link("collect_gs_dl", "collector.gs")
+  fetch_link("collect_survey_dl", "survey.html")
+})
+# The Apps Script collector is step 1 of the Sheet route on Host, once the
+# sheet's address is in.
+step("host_collector", {
+  nav("host")
+  run("var e=d.getElementById('collect_sheet_url');e.value='https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg/edit';w.jQuery(e).trigger('change');return 1")
+  Sys.sleep(1); idle()
+  g <- fetch_link("collect_gs_dl", "collector.gs")
+  if (!grepl("1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg", g, fixed = TRUE)) note("host_collector", "ISSUE", "the Apps Script does not carry the sheet's address")
 })
 
 # == Responses =================================================================
@@ -531,9 +546,15 @@ step("open_own_sframe", {
   if (!file.exists(own)) stop("no saved .sframe from the report step")
   nav("open")
   upload("instr_file", "Using AI tools for study.sframe", paste(readLines(own, warn = FALSE), collapse = "\n"), "application/json")
-  t <- wait_for(function() grepl("File checked: hash verified", txt(), fixed = TRUE), 60)
-  if (is.na(t)) stop("the saved .sframe did not open as a checked file: ", substr(txt(), 1, 300))
-  idle(); nav("export")
+  msg <- ""
+  t <- wait_for(function() { msg <<- run("return [...d.querySelectorAll('.shiny-notification')].map(z=>z.innerText).join(' | ')"); grepl("Questionnaire loaded|rror", msg) }, 60)
+  cat("  open:", msg, "\n")
+  if (is.na(t) || !grepl("Questionnaire loaded", msg)) stop("the saved .sframe did not open: ", msg)
+  idle(); nav("open")
+  badge <- run("return (d.getElementById('open_status')||{}).innerText||''")
+  cat("  badge:", badge, "\n")
+  if (!grepl("File checked: hash verified", badge, fixed = TRUE)) note("own_sframe", "ISSUE", paste("the Open badge reads:", badge))
+  nav("export")
   f <- press_link("download_sframe_btn", "own_again.sframe")
   x <- fromJSON(f, simplifyVector = FALSE)
   if (length(x$items) != 9) note("own_sframe", "ISSUE", sprintf("the downloaded .sframe has %d items, 9 expected", length(x$items)))
