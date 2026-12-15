@@ -136,6 +136,21 @@ if (is.na(offline_secs)) {
   cat("The page with the server stopped reads:", seen, "\n")
   # Requests from the page itself. The R engine's own worker keeps a log
   # of its own, which this list leaves out.
+  # Ask the worker for the engine files directly, so its answer for each
+  # shows whether the copy it kept is served with the server stopped.
+  probe <- tryCatch(js(paste0(
+    "(async function(){var out=[];for(const p of ['shinylive/webr/R.wasm','shinylive/webr/R.js',",
+    "'shinylive/webr/webr-worker.js','shinylive/webr/library.data.gz','shinylive/shinylive.js']){",
+    "var t0=performance.now();try{const ctl=new AbortController();setTimeout(()=>ctl.abort(),20000);",
+    "const r=await fetch(p,{signal:ctl.signal});const n=(await r.arrayBuffer()).byteLength;",
+    "out.push(p+' '+r.status+' '+n+' bytes '+Math.round(performance.now()-t0)+' ms type '+",
+    "(r.headers.get('content-type')||''));}catch(e){out.push(p+' failed '+e.name+' after '+",
+    "Math.round(performance.now()-t0)+' ms');}}",
+    "var m=await caches.match(new Request('shinylive/webr/R.wasm'));",
+    "out.push('cache match for R.wasm: '+(m?m.status+' vary '+(m.headers.get('vary')||'none'):'none'));",
+    "out.push('controller: '+!!navigator.serviceWorker.controller);return out.join('\\n');})()"),
+    await = TRUE), error = function(e) conditionMessage(e))
+  cat("The worker's answers with the server stopped:\n", probe, "\n", sep = "")
   cat(sprintf("Requests that failed with the server stopped: %d\n", length(failed)))
   if (length(failed)) cat(sprintf("  %s\n", utils::head(unique(failed), 25)), sep = "")
 }
