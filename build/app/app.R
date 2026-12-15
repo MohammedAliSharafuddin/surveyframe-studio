@@ -59,7 +59,13 @@ sfweb_pack <- function(rv) {
     instrument = rv$instrument,
     responses = rv$responses,
     active_screen = rv$active_screen,
-    open_verification = rv$open_verification
+    open_verification = rv$open_verification,
+    # A demo stays a demo when it opens again: its name, its lock, the
+    # hashes that count as written and whether its saves stay in the session.
+    demo = rv$demo,
+    locked = rv$locked,
+    written = rv$written,
+    session_only = rv$session_only
   )
   raw <- memCompress(serialize(state, NULL), type = "gzip")
   jsonlite::base64_enc(raw)
@@ -129,6 +135,16 @@ sfweb_hook <- function(env) {
     rv$instrument <- state$instrument
     rv$responses <- state$responses
     rv$open_verification <- state$open_verification
+    rv$demo <- state$demo
+    if (!is.null(state$locked)) rv$locked <- state$locked
+    if (!is.null(state$written)) rv$written <- state$written
+    if (!is.null(state$session_only)) rv$session_only <- state$session_only
+    # Work that came from R in an earlier visit is that visit's saved work,
+    # where the package can say so.
+    if (is.null(state$demo) && identical(state$open_verification, "r") &&
+        exists("sframe_studio_open_label", envir = env, inherits = TRUE)) {
+      rv$open_verification <- "restored"
+    }
     if (!is.null(rv$builder)) sync_builder_inputs(rv$builder)
     screen <- state$active_screen %||% "open"
     switch_tab(screen)
@@ -190,7 +206,7 @@ sfweb_hook <- function(env) {
   # change, and a stored state is never overwritten by the opening one. A
   # change of screen alone does not count as a change of the work.
   state_now <- reactive({
-    rv$builder; rv$instrument; rv$responses; rv$active_screen
+    rv$builder; rv$instrument; rv$responses; rv$active_screen; rv$demo
     list(content = list(rv$builder, rv$instrument, rv$responses),
          packed = tryCatch(sfweb_pack(rv), error = function(e) NULL))
   }) |> debounce(800)
