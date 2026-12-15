@@ -189,7 +189,14 @@ press_link <- function(id, file, limit = 120) {
     got <<- f[!grepl("[.]crdownload$", f) & file.size(f) > 0]
     length(got) > 0
   }, limit)
-  if (is.na(t)) stop(id, " was pressed and no file arrived in ", limit, " s")
+  if (is.na(t)) {
+    why <- tryCatch(run(sprintf("var a=d.getElementById('%s');var x=%f-F.getBoundingClientRect().left,y=%f-F.getBoundingClientRect().top;
+      var e=d.elementFromPoint(x,y);var n=[...d.querySelectorAll('.shiny-notification')].map(z=>z.innerText).join(' | ');
+      return 'at point: '+(e?(e.tagName+'#'+e.id+'.'+e.className):'none')+'; link class: '+a.className+'; href: '+String(a.getAttribute('href')).slice(0,60)+'; notes: '+n",
+      id, xy[1], xy[2])), error = function(e) conditionMessage(e))
+    cat("  press diagnosis:", why, "\n")
+    stop(id, " was pressed and no file arrived in ", limit, " s")
+  }
   head <- readChar(got[1], min(300, file.size(got[1])), useBytes = TRUE)
   if (grepl("Couldn't find parent page|<title>404|^Not Found", head, useBytes = TRUE))
     stop(id, " was pressed and the file holds an error page")
@@ -340,12 +347,30 @@ if (identical(Sys.getenv("DUMP_PAYLOAD"), "1")) {
     var p=B.sframePayload();p.hash.value=await B.sframeHash(p);return JSON.stringify(p,null,2)})()", await = TRUE)
   writeLines(p, file.path(out, "builder_payload.sframe")); cat("  payload written\n"); quit(save = "no")
 }
+# The builder's own file before the save, printed so a failed save can be
+# replayed against the server.
+local({
+  p <- tryCatch(js("(async function(){var F=document.querySelector('iframe');var B=F.contentDocument.getElementById('design_frame').contentWindow;
+    var p=B.sframePayload();p.hash.value=await B.sframeHash(p);return JSON.stringify(p,null,2)})()", await = TRUE),
+    error = function(e) NULL)
+  if (is.character(p)) {
+    f <- file.path(out, "builder_payload.sframe"); writeLines(p, f)
+    z <- memCompress(charToRaw(p), "gzip")
+    cat("BEGIN PAYLOAD\n", gsub("(.{100})", "\\1\n", jsonlite::base64_enc(z)), "\nEND PAYLOAD\n", sep = "")
+  }
+})
 step("plan_saved_to_studio", {
   st <- function() run("var s=d.getElementById('design_save');return {disabled:s.disabled, saved:d.getElementById('design_saved').offsetParent!==null, unsaved:d.getElementById('design_unsaved').offsetParent!==null, plan:B.S.analysis_plan.length}")
   cat("  before save:", toJSON(st(), auto_unbox = TRUE), "\n")
   run("d.getElementById('design_save').click();return 1")
   t <- wait_for(function() grepl("Valid Questionnaire|\\(1\\.0\\.0\\) Saved", txt()), 60)
-  if (is.na(t)) stop("status did not reach Valid Questionnaire: ", substr(txt(), 1, 300))
+  if (is.na(t)) {
+    cat("  design status:", gsub("\\s+", " ", run("var s=d.getElementById('design_status');return s?s.textContent:'none'")), "\n")
+    cat("  notes:", run("return [...d.querySelectorAll('.shiny-notification')].map(z=>z.innerText).join(' | ')"), "\n")
+    cat("  builder toasts:", run("return [...BD.querySelectorAll('.toast,.tst,[class*=toast]')].map(x=>x.innerText).join(' | ')"), "\n")
+    cat("  after:", toJSON(st(), auto_unbox = TRUE), "\n")
+    stop("status did not reach Valid Questionnaire: ", substr(txt(), 1, 300))
+  }
   Sys.sleep(3); idle()
   cat("  after save:", toJSON(st(), auto_unbox = TRUE), "\n")
   if (isTRUE(run("return !!d.querySelector('.modal.show,.modal.in')"))) note("plan_save", "ISSUE", "a dialog opened on the first Save to Studio")
