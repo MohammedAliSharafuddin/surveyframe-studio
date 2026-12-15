@@ -92,6 +92,20 @@ kept_hosts <- tryCatch(js(paste0(
   await = TRUE), error = function(e) list())
 cat("Worker controls the page: ", controlled, ". Files kept by host: ",
     paste(sprintf("%s %s", names(kept_hosts), unlist(kept_hosts)), collapse = ", "), "\n", sep = "")
+# The engine and package files of 1 MB or more, and whether the worker
+# kept each, show which part of the site an offline open would lack.
+kept_paths <- tryCatch(unlist(js(paste0(
+  "(async function(){var p=[];for(const k of await caches.keys()){const c=await caches.open(k);",
+  "for(const r of await c.keys()){p.push(new URL(r.url).pathname);}}return p;})()"),
+  await = TRUE)), error = function(e) character())
+big <- list.files(file.path(site, "shinylive"), recursive = TRUE, full.names = TRUE)
+big <- big[file.size(big) >= 1e6]
+big_rel <- sub(paste0("^", site, "/"), "", big)
+big_kept <- vapply(big_rel, function(f) any(endsWith(kept_paths, f)), logical(1))
+cat(sprintf("Files of 1 MB or more under shinylive/: %d, kept by the worker: %d\n",
+            length(big_rel), sum(big_kept)))
+if (length(big_rel)) cat(sprintf("  %s %s (%.1f MB)\n", ifelse(big_kept, "kept", "NOT KEPT"),
+                                 big_rel, file.size(big) / 1e6), sep = "")
 
 cat("Stopping the server and opening the site again\n")
 server$kill()
@@ -113,6 +127,7 @@ res <- list(
   slow_3g_download_seconds = round(bytes * 8 / 500e3),
   mobile_4mbit_download_seconds = round(bytes * 8 / 4e6),
   worker_controls_page = controlled, files_kept_by_host = kept_hosts,
+  large_files_not_kept = as.list(big_rel[!big_kept]),
   offline_first_screen_seconds = round(offline_secs, 1),
   opens_offline = !is.na(offline_secs))
 write_json(res, out, auto_unbox = TRUE, pretty = TRUE)
