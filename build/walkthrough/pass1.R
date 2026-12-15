@@ -431,6 +431,25 @@ step("reload_restores", {
   if (is.na(t2)) note("autosave", "ISSUE", "after reload the questionnaire or responses are missing")
 })
 
+# A demo opened from the start screen is saved like any other work. Opened
+# again on the next visit it said "Loaded from R" and lost its demo line,
+# so it read as the researcher's own questionnaire.
+step("demo_restores_as_demo", {
+  nav("open")
+  run("var w=d.defaultView;w.$('#start_demo_pick').val('two_group').trigger('change');setTimeout(function(){w.$('#start_demo_btn').click()},300);return 1")
+  t <- wait_for(function() isTRUE(run("return !!d.getElementById('studio_demo_banner')")), 60)
+  if (is.na(t)) stop("the two_group demo did not open")
+  Sys.sleep(4)
+  b$Page$reload(); Sys.sleep(2)
+  t <- wait_for(function() identical(run("return d.body.getAttribute('data-sfweb-restored')"), "true"), 60)
+  if (is.na(t)) stop("the demo did not come back after reload")
+  nav("open")
+  badge <- run("return (d.getElementById('open_status')||{}).innerText||''")
+  cat("  badge:", badge, "\n")
+  if (!grepl("Demo: two_group", badge, fixed = TRUE)) stop("the reopened demo's badge reads: ", badge)
+  if (!isTRUE(run("return !!d.getElementById('studio_demo_banner')"))) stop("the reopened demo lost its demo line")
+})
+
 e <- unique(substr(errs, 1, 200)); e <- e[!grepl("^preload error", e)]
 for (x in e) note("console", "CONSOLE", x)
 utils::write.csv(findings, file.path(out, "findings.csv"), row.names = FALSE)
