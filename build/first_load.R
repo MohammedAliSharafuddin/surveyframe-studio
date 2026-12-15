@@ -49,6 +49,17 @@ net_bytes <- 0
 b$Network$responseReceived(callback_ = function(m) {
   if (isTRUE(m$response$fromServiceWorker)) via_worker <<- c(via_worker, m$requestId)
 }, wait_ = FALSE)
+# The address of each request, so a request that fails with the server
+# stopped can be named.
+req_url <- new.env()
+failed <- character()
+b$Network$requestWillBeSent(callback_ = function(m) {
+  assign(m$requestId, m$request$url, envir = req_url)
+}, wait_ = FALSE)
+b$Network$loadingFailed(callback_ = function(m) {
+  u <- get0(m$requestId, envir = req_url, inherits = FALSE) %||% m$requestId
+  failed <<- c(failed, paste(u, m$errorText %||% ""))
+}, wait_ = FALSE)
 b$Network$loadingFinished(callback_ = function(m) {
   if (!(m$requestId %in% via_worker)) net_bytes <<- net_bytes + (m$encodedDataLength %||% 0)
 }, wait_ = FALSE)
@@ -101,6 +112,11 @@ kept_paths <- tryCatch(unlist(js(paste0(
 big <- list.files(file.path(site, "shinylive"), recursive = TRUE, full.names = TRUE)
 big <- big[file.size(big) >= 1e6]
 big_rel <- sub(paste0("^", site, "/"), "", big)
+# The small engine files that start R, which the size list above leaves out.
+for (f in c("shinylive/webr/webr.mjs", "shinylive/webr/webr-worker.js", "shinylive/webr/R.js",
+            "shinylive/webr/library.js.metadata", "shinylive/shinylive.css", "app.json")) {
+  cat(sprintf("  %s %s\n", if (any(endsWith(kept_paths, f))) "kept" else "NOT KEPT", f))
+}
 big_kept <- vapply(big_rel, function(f) any(endsWith(kept_paths, f)), logical(1))
 cat(sprintf("Files of 1 MB or more under shinylive/: %d, kept by the worker: %d\n",
             length(big_rel), sum(big_kept)))
@@ -110,6 +126,7 @@ if (length(big_rel)) cat(sprintf("  %s %s (%.1f MB)\n", ifelse(big_kept, "kept",
 cat("Stopping the server and opening the site again\n")
 server$kill()
 Sys.sleep(1)
+failed <- character()
 offline_secs <- open_timed(timeout = 300)
 if (is.na(offline_secs)) {
   seen <- tryCatch(js(paste0(
@@ -117,6 +134,10 @@ if (is.na(offline_secs)) {
     "if(f&&f.contentDocument&&f.contentDocument.body)t+=' | frame: '+f.contentDocument.body.innerText;",
     "return t.slice(0,600);})()")), error = function(e) conditionMessage(e))
   cat("The page with the server stopped reads:", seen, "\n")
+  # Requests from the page itself. The R engine's own worker keeps a log
+  # of its own, which this list leaves out.
+  cat(sprintf("Requests that failed with the server stopped: %d\n", length(failed)))
+  if (length(failed)) cat(sprintf("  %s\n", utils::head(unique(failed), 25)), sep = "")
 }
 b$close()
 
