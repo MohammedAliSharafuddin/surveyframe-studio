@@ -194,7 +194,7 @@ press_link <- function(id, file, limit = 120) {
       var e=d.elementFromPoint(x,y);var n=[...d.querySelectorAll('.shiny-notification')].map(z=>z.innerText).join(' | ');
       return 'at point: '+(e?(e.tagName+'#'+e.id+'.'+e.className):'none')+'; link class: '+a.className+'; href: '+String(a.getAttribute('href')).slice(0,60)+'; notes: '+n",
       id, xy[1], xy[2])), error = function(e) conditionMessage(e))
-    cat("  press diagnosis:", why, "\n")
+    cat("  press diagnosis:", why, "\n  folder holds:", paste(list.files(dir, all.files = TRUE, no.. = TRUE), collapse = ", "), "\n")
     stop(id, " was pressed and no file arrived in ", limit, " s")
   }
   head <- readChar(got[1], min(300, file.size(got[1])), useBytes = TRUE)
