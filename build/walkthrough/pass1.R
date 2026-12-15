@@ -403,6 +403,21 @@ step("download_after_worker_restart", {
   fetch_link("download_report_btn", "report_after_restart.html")
   cat("  the report downloads after the worker restarts\n")
 })
+# A new release replaces the service worker in an open page, and the new
+# worker had not seen the app, so a download came back 404. Register the
+# worker again under another address, as a release does, then download.
+step("download_after_new_worker", {
+  swapped <- js("(async function(){var reg=await navigator.serviceWorker.getRegistration();
+    if(!reg||!reg.active)return 'no worker';var u=new URL(reg.active.scriptURL);
+    u.searchParams.set('walk',String(Date.now()));
+    var changed=new Promise(function(r){navigator.serviceWorker.addEventListener('controllerchange',function(){r('swapped')},{once:true});setTimeout(function(){r('no change')},20000)});
+    await navigator.serviceWorker.register(u.href,{scope:reg.scope});return await changed})()", timeout = 60, await = TRUE)
+  cat("  worker:", swapped, "\n")
+  if (!identical(swapped, "swapped")) stop("the new worker did not take over the page: ", swapped)
+  Sys.sleep(1)
+  fetch_link("download_report_btn", "report_after_new_worker.html")
+  cat("  the report downloads after a new worker takes over\n")
+})
 step("references", { nav("references") })
 step("amendments", { nav("amendments") })
 
