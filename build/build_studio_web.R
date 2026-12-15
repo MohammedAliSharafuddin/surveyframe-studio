@@ -85,6 +85,93 @@ local({
                 html, fixed = TRUE)
   }
   writeLines(html, index)
+  # The site installs like an app: a manifest, app icons and the theme
+  # colour. The icons are drawn from the package's mark, without its
+  # wordmark, on a full square so a phone can mask them to its own shape.
+  for (n in c(192, 512)) {
+    file.copy(file.path(here, "icons", sprintf("icon-%d.png", n)),
+              file.path(out_dir, sprintf("icon-%d.png", n)), overwrite = TRUE)
+  }
+  icons <- unlist(lapply(c(192, 512), function(n) lapply(c("any", "maskable"), function(p)
+    list(src = sprintf("icon-%d.png", n), sizes = sprintf("%dx%d", n, n), type = "image/png", purpose = p))),
+    recursive = FALSE)
+  jsonlite::write_json(list(
+    name = "SurveyStudio", short_name = "SurveyStudio",
+    description = "Design, collect and analyse a survey from 1 file.",
+    start_url = "./", scope = "./", display = "standalone",
+    background_color = "#0B3A78", theme_color = "#0B3A78", icons = icons),
+    file.path(out_dir, "manifest.webmanifest"), auto_unbox = TRUE, pretty = TRUE)
+  head_tags <- paste0("<title>SurveyStudio</title>",
+                      "<link rel=\"manifest\" href=\"manifest.webmanifest\">",
+                      "<meta name=\"theme-color\" content=\"#0B3A78\">",
+                      "<link rel=\"apple-touch-icon\" href=\"icon-192.png\">")
+  if (sum(grepl("<title>SurveyStudio</title>", html, fixed = TRUE)) != 1) stop("page title not found in ", index)
+  html <- sub("<title>SurveyStudio</title>", head_tags, html, fixed = TRUE)
+  writeLines(html, index)
+
+  # After 1 full load the site opens offline. Shinylive's service worker
+  # serves the app from memory but keeps no copy of the site's files, so
+  # it gains 3 things here: a cache name tied to this build, so a new
+  # release replaces the old copy, a copy of the files the page loads
+  # before the worker starts, and a fetch rule. Files under shinylive/,
+  # which carry the R engine and the packages, come from the cache once
+  # fetched. The page and the app's own files come from the network when
+  # it answers, so a new release still arrives, and from the cache when it
+  # does not.
+  sw_path <- file.path(out_dir, "shinylive-sw.js")
+  sw <- paste(readLines(sw_path, warn = FALSE), collapse = "\n")
+  page_refs <- unique(c(
+    regmatches(paste(html, collapse = "\n"),
+               gregexpr("(src|href)=\"\\./[^\"]+\"", paste(html, collapse = "\n")))[[1]],
+    regmatches(paste(html, collapse = "\n"),
+               gregexpr("from \"\\./[^\"]+\"", paste(html, collapse = "\n")))[[1]]))
+  page_refs <- sub("^(src|href)=\"|^from \"", "", sub("\"$", "", page_refs))
+  precache <- unique(c("./", "app.json", "manifest.webmanifest", "favicon.png",
+                       "icon-192.png", "icon-512.png", page_refs))
+  precache <- precache[precache == "./" | file.exists(file.path(out_dir, sub("^\\./", "", precache)))]
+  build_tag <- paste0("v10-sf-", gsub("[^0-9A-Za-z.]", "-", desc$Version), "-",
+                      format(Sys.time(), "%Y%m%d%H%M%S", tz = "UTC"))
+  patch_once <- function(x, anchor, replacement) {
+    if (lengths(regmatches(x, gregexpr(anchor, x, fixed = TRUE))) != 1) {
+      stop("Service worker anchor not found once: ", anchor)
+    }
+    sub(anchor, replacement, x, fixed = TRUE)
+  }
+  sw <- patch_once(sw, 'var version = "v10";', paste0(
+    'var version = "', build_tag, '";\n',
+    '// surveyframe: files the page loads before this worker starts.\n',
+    'var sfPrecache = ', jsonlite::toJSON(precache), ';\n',
+    'self.addEventListener("install", (event) => {\n',
+    '  event.waitUntil(caches.open(version + cacheName).then((cache) => Promise.all(\n',
+    '    sfPrecache.map((u) => cache.add(new Request(u, { cache: "reload" })).catch(() => null)))));\n',
+    '});'))
+  sw <- patch_once(sw, '\n  if (useCaching) {\n', paste0(
+    '\n  // surveyframe: offline after 1 full load.\n',
+    '  {\n',
+    '    const sfBase = self.location.origin + dirname(self.location.pathname);\n',
+    '    const sfEngine = request.url.startsWith(sfBase + "/shinylive/");\n',
+    '    const sfCoi = (r) => coiRequested ? addCoiHeaders(r) : r;\n',
+    '    event.respondWith((async () => {\n',
+    '      const cache = await caches.open(version + cacheName);\n',
+    '      if (sfEngine) {\n',
+    '        const hit = await cache.match(request);\n',
+    '        if (hit) return sfCoi(hit);\n',
+    '      }\n',
+    '      try {\n',
+    '        const res = await fetch(request);\n',
+    '        if (res.status === 200 && res.type === "basic") await cache.put(request, res.clone()).catch(() => null);\n',
+    '        return sfCoi(res);\n',
+    '      } catch (err) {\n',
+    '        const hit = await cache.match(request, { ignoreSearch: true });\n',
+    '        if (hit) return sfCoi(hit);\n',
+    '        throw err;\n',
+    '      }\n',
+    '    })());\n',
+    '    return;\n',
+    '  }\n',
+    '  if (useCaching) {\n'))
+  writeLines(sw, sw_path)
+  message("Service worker cache ", build_tag, ", ", length(precache), " files copied ahead.")
 
   # Confirm the bundled surveyframe is the one just installed.
   pkg_root <- file.path(out_dir, "shinylive", "webr", "packages")

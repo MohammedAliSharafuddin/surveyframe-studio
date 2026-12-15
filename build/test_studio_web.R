@@ -14,6 +14,8 @@
 #   5. autosave: after the upload the work is saved, and a reload brings it back
 #   6. "Start again" clears the saved work
 #   7. an unknown demo name warns and starts blank
+#   8. at 360 x 740 the first load is timed and weighed, and with the
+#      server stopped the site opens again from the browser's copy
 # Exits with status 1 when any check fails.
 
 suppressPackageStartupMessages({
@@ -279,6 +281,23 @@ cat("\n7. Unknown demo\n")
 invisible(open_page("?demo=no_such_demo"))
 t_warn <- wait_for(function() grepl("There is no demo called", frame_text()), timeout = 30)
 record("7 unknown demo", "warns and starts blank", !is.na(t_warn))
+
+# == 8. Phone first load and offline open ===================================
+# Needs the site folder, since the check stops its own server to show the
+# site opens from the browser's copy. On a runner that tests a served URL,
+# the folder is site/ in the working directory.
+site_dir <- if (!grepl("^https?://", target)) target else if (dir.exists("site")) "site" else ""
+if (nzchar(site_dir)) {
+  cat("\n8. Phone first load and offline open\n")
+  fl_out <- file.path(out_dir, "first-load.json")
+  system2(file.path(R.home("bin"), "Rscript"),
+          c(shQuote(file.path(here, "first_load.R")), shQuote(site_dir), paste0("--out=", fl_out)))
+  fl <- tryCatch(fromJSON(fl_out), error = function(e) list())
+  record("8 phone", "first screen at 360 x 740", is.numeric(fl$first_screen_seconds) && !is.na(fl$first_screen_seconds),
+         sprintf("%s s, %s MB", fl$first_screen_seconds %||% "no", fl$megabytes %||% "?"))
+  record("8 phone", "opens again with the server stopped", isTRUE(fl$opens_offline),
+         sprintf("%s s", fl$offline_first_screen_seconds %||% "no"))
+}
 
 # -- Report ------------------------------------------------------------------
 b$screenshot(file.path(out_dir, "last.png"), wait_ = TRUE)

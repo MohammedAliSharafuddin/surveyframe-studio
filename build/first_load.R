@@ -1,0 +1,109 @@
+# build/first_load.R
+# The first load of browser SurveyStudio on a phone, and its second open
+# with the network gone.
+#
+#   Rscript build/first_load.R [site_dir] [--out=first-load.json]
+#
+# Serves site_dir (default build/site/) on a local port and opens it in
+# headless Chrome at 360 x 740, as a phone. It records the seconds to a
+# working first screen and the bytes the page downloaded, then stops the
+# server and opens the site again, which must work from the browser's
+# copy. A phone network is slower than the runner's, so the bytes are
+# also given as seconds of download at 500 kbit/s (Chrome's Slow 3G) and
+# at 4 Mbit/s. Exits with status 1 when either open fails.
+
+suppressPackageStartupMessages({
+  library(chromote)
+  library(jsonlite)
+})
+`%||%` <- function(a, b) if (is.null(a)) b else a
+
+args <- commandArgs(trailingOnly = TRUE)
+here <- normalizePath(dirname(sub("^--file=", "",
+  grep("^--file=", commandArgs(FALSE), value = TRUE)[1])), mustWork = TRUE)
+positional <- args[!grepl("^--", args)]
+site <- normalizePath(if (length(positional)) positional[1] else file.path(here, "site"), mustWork = TRUE)
+out <- sub("^--out=", "", grep("^--out=", args, value = TRUE)[1] %||% "--out=first-load.json")
+
+port <- httpuv::randomPort()
+base <- sprintf("http://127.0.0.1:%d/", port)
+server <- processx::process$new(
+  file.path(R.home("bin"), "Rscript"),
+  c("-e", sprintf("httpuv::runStaticServer('%s', port = %d, browse = FALSE)", site, port)),
+  stdout = "|", stderr = "|")
+on.exit(if (server$is_alive()) server$kill(), add = TRUE)
+for (i in 1:50) {
+  ok <- tryCatch({ con <- url(base); readLines(con, 1, warn = FALSE); close(con); TRUE },
+                 error = function(e) { try(close(con), silent = TRUE); FALSE })
+  if (ok) break
+  Sys.sleep(0.2)
+}
+
+b <- ChromoteSession$new(width = 360, height = 740)
+invisible(b$Emulation$setDeviceMetricsOverride(width = 360, height = 740,
+                                               deviceScaleFactor = 2, mobile = TRUE))
+invisible(b$Emulation$setTouchEmulationEnabled(enabled = TRUE, maxTouchPoints = 5L))
+invisible(b$Network$enable())
+via_worker <- character()
+net_bytes <- 0
+b$Network$responseReceived(callback_ = function(m) {
+  if (isTRUE(m$response$fromServiceWorker)) via_worker <<- c(via_worker, m$requestId)
+}, wait_ = FALSE)
+b$Network$loadingFinished(callback_ = function(m) {
+  if (!(m$requestId %in% via_worker)) net_bytes <<- net_bytes + (m$encodedDataLength %||% 0)
+}, wait_ = FALSE)
+
+js <- function(expr, await = FALSE) {
+  r <- b$Runtime$evaluate(expr, awaitPromise = await, returnByValue = TRUE, timeout_ = 120)
+  if (!is.null(r$exceptionDetails)) stop(r$exceptionDetails$text)
+  r$result$value
+}
+ready <- function() isTRUE(tryCatch(js(paste0(
+  "(function(){var f=document.querySelector('iframe');if(!f||!f.contentDocument)return false;",
+  "var d=f.contentDocument,w=f.contentWindow;",
+  "return !!d.querySelector('a[data-tab]')&&!!w.Shiny&&!!w.Shiny.shinyapp&&w.Shiny.shinyapp.isConnected();})()")),
+  error = function(e) FALSE))
+open_timed <- function(timeout = 600) {
+  t0 <- Sys.time()
+  b$Page$navigate(base, wait_ = FALSE)
+  repeat {
+    Sys.sleep(1)
+    secs <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
+    if (ready()) return(secs)
+    if (secs > timeout) return(NA_real_)
+  }
+}
+
+cat("First load of", base, "at 360 x 740\n")
+first_secs <- open_timed()
+# The worker keeps its copy as it fetches. Give the last writes a moment.
+Sys.sleep(5)
+cache <- tryCatch(js(paste0(
+  "(async function(){var n=0,bytes=0;for(const k of await caches.keys()){",
+  "const c=await caches.open(k);for(const r of await c.keys()){const res=await c.match(r);",
+  "const len=Number(res.headers.get('content-length'));",
+  "bytes+=len>0?len:(await res.clone().blob()).size;n++;}}return {n:n,bytes:bytes};})()"),
+  await = TRUE), error = function(e) list(n = 0, bytes = 0))
+bytes <- net_bytes + (cache$bytes %||% 0)
+
+cat("Stopping the server and opening the site again\n")
+server$kill()
+Sys.sleep(1)
+offline_secs <- open_timed(timeout = 300)
+b$close()
+
+res <- list(
+  size = "360x740", first_screen_seconds = round(first_secs, 1),
+  bytes = round(bytes), megabytes = round(bytes / 1e6, 1),
+  files_kept = cache$n %||% 0,
+  slow_3g_download_seconds = round(bytes * 8 / 500e3),
+  mobile_4mbit_download_seconds = round(bytes * 8 / 4e6),
+  offline_first_screen_seconds = round(offline_secs, 1),
+  opens_offline = !is.na(offline_secs))
+write_json(res, out, auto_unbox = TRUE, pretty = TRUE)
+cat(sprintf(paste0("First screen in %.0f s on the runner, %.1f MB downloaded (%.0f s at Slow 3G, %.0f s at 4 Mbit/s).\n",
+                   "Offline open: %s.\n"),
+            first_secs %||% NA, bytes / 1e6, res$slow_3g_download_seconds,
+            res$mobile_4mbit_download_seconds,
+            if (res$opens_offline) sprintf("works, first screen in %.0f s", offline_secs) else "FAILED"))
+if (is.na(first_secs) || !res$opens_offline) quit(status = 1)
