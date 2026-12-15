@@ -188,8 +188,39 @@ local({
     '    return;\n',
     '  }\n',
     '  if (useCaching) {\n'))
+  # The browser stops an idle worker after about 30 seconds, and a new
+  # release replaces the worker in an open page. Either way the worker
+  # starts again without the open app, and a download came back 404. The
+  # worker now asks the page to register the app again and waits for it.
+  sw <- patch_once(sw, '        let pollCount = 5;\n', paste0(
+    '        // surveyframe: a restarted worker asks the page for the app again.\n',
+    '        if (!apps[m_appPath[1]]) {\n',
+    '          const sfPages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });\n',
+    '          sfPages.forEach((c) => c.postMessage({ type: "sfRegisterAgain" }));\n',
+    '        }\n',
+    '        let pollCount = 60;\n'))
   writeLines(sw, sw_path)
   message("Service worker cache ", build_tag, ", ", length(precache), " files copied ahead.")
+
+  # The page side: Shinylive registers the app again when a worker
+  # announces its start, but a new release's worker announces it before it
+  # takes over the page, so the page missed it. The page now also
+  # registers again when the worker asks or a new worker takes over.
+  sl_path <- file.path(out_dir, "shinylive", "shinylive.js")
+  sl <- paste(readLines(sl_path, warn = FALSE), collapse = "\n")
+  sl <- patch_once(sl, '    if (event.data.type === "serviceworkerStart") {\n',
+    '    if (event.data.type === "serviceworkerStart" || event.data.type === "sfRegisterAgain") {\n')
+  sl <- patch_once(sl, '  navigator.serviceWorker.addEventListener("message", onServiceWorkerMessage);\n', paste0(
+    '  navigator.serviceWorker.addEventListener("message", onServiceWorkerMessage);\n',
+    '  // surveyframe: a new worker that takes over the page has not seen the app.\n',
+    '  const sfOnControllerChange = () => {\n',
+    '    if (serving && navigator.serviceWorker.controller) createHttpRequestChannel(proxy, appName, urlPath, isServing);\n',
+    '  };\n',
+    '  navigator.serviceWorker.addEventListener("controllerchange", sfOnControllerChange);\n'))
+  sl <- patch_once(sl, '        "message",\n        onServiceWorkerMessage\n      );\n', paste0(
+    '        "message",\n        onServiceWorkerMessage\n      );\n',
+    '      navigator.serviceWorker.removeEventListener("controllerchange", sfOnControllerChange);\n'))
+  writeLines(sl, sl_path)
 
   # Confirm the bundled surveyframe is the one just installed.
   pkg_root <- file.path(out_dir, "shinylive", "webr", "packages")
