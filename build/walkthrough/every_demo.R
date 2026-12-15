@@ -5,9 +5,15 @@
 # browser zoom of 80 percent (device pixel ratio 0.8), where a chart can
 # round to a different size than at 100 percent.
 #
+# On each screen it also presses every download button with the mouse, as
+# a person does, and waits for the file to arrive in a download folder. A
+# fetch from the page can succeed where the browser's own download fails,
+# so the walk leaves fetch out. A download that never arrives, or that
+# arrives holding an error page, is a finding.
+#
 #   Rscript build/walkthrough/every_demo.R [--size=WxH] [--dpr=N]
 #                                          [--demos=a,b] [--out=<dir>]
-#                                          [site_url]
+#                                          [--no-downloads] [site_url]
 #
 # --size defaults to 1280x800 and --dpr to 0.8. --demos limits the walk to
 # the named demos. Writes <out>/every-demo/ with findings.csv and a
@@ -31,11 +37,17 @@ height <- as.integer(sub(".*x", "", size))
 dpr <- as.numeric(opt("dpr", 0.8))
 only <- opt("demos", "")
 only <- if (isTRUE(only) || !nzchar(only)) character() else strsplit(only, ",")[[1]]
+downloads <- is.null(opt("no-downloads"))
 positional <- args[!grepl("^--", args)]
 base <- if (length(positional)) positional[1] else "http://127.0.0.1:8765/"
 out <- file.path(opt("out", "out"), "every-demo")
 unlink(out, recursive = TRUE); dir.create(out, recursive = TRUE)
 
+dl_root <- file.path(out, "downloads")
+dir.create(dl_root)
+dl_log <- data.frame(demo = character(), screen = character(), link = character(),
+                     result = character(), file = character(), bytes = numeric(),
+                     seconds = numeric())
 findings <- data.frame(demo = character(), screen = character(), kind = character(),
                        detail = character())
 note <- function(demo, screen, kind, detail) {
@@ -86,6 +98,60 @@ red_js <- "var s=d.querySelector('[id^=\"screen-\"].active')||d.body;
   var n=[...d.querySelectorAll('.shiny-notification-error')].map(e=>'notification: '+e.innerText.trim().replace(/\\s+/g,' ').slice(0,200));
   return o.concat(n);"
 
+# Every download link on the open screen that a person could press: shown,
+# with a file address, and not marked disabled.
+links_js <- "var s=d.querySelector('[id^=\"screen-\"].active')||d.body;
+  return [...s.querySelectorAll('a.shiny-download-link')].filter(a=>a.offsetParent!==null&&a.id&&
+    a.getAttribute('href')&&a.getAttribute('href')!=='#'&&!a.classList.contains('disabled')&&
+    a.getAttribute('aria-disabled')!=='true').map(a=>a.id);"
+# Press a link with the mouse at its centre, in page coordinates.
+press <- function(id) {
+  xy <- run(sprintf("var a=d.getElementById('%s');a.scrollIntoView({block:'center'});
+    var r=a.getBoundingClientRect(),f=F.getBoundingClientRect();
+    return [f.left+r.left+r.width/2,f.top+r.top+r.height/2]", id))
+  xy <- unlist(xy)
+  for (type in c("mouseMoved", "mousePressed", "mouseReleased")) {
+    b$Input$dispatchMouseEvent(type = type, x = xy[1], y = xy[2], button = "left",
+                               clickCount = if (type == "mouseMoved") 0L else 1L)
+  }
+}
+dl_failed <- character()
+try_download <- function(demo, screen, id) {
+  dir <- file.path(dl_root, sprintf("%s__%s__%s", demo, screen, id))
+  dir.create(dir, showWarnings = FALSE)
+  b$Browser$setDownloadBehavior(behavior = "allow", downloadPath = normalizePath(dir),
+                                eventsEnabled = TRUE)
+  # A link that has failed twice already gets a shorter wait.
+  limit <- if (sum(dl_failed == id) >= 2) 25 else 90
+  t0 <- Sys.time()
+  press(id)
+  done <- character()
+  wait_for(function() {
+    f <- list.files(dir, full.names = TRUE)
+    done <<- f[!grepl("[.]crdownload$", f) & file.size(f) > 0]
+    length(done) > 0
+  }, limit, 0.5)
+  secs <- round(as.numeric(difftime(Sys.time(), t0, units = "secs")))
+  if (!length(done)) {
+    part <- list.files(dir, pattern = "[.]crdownload$")
+    why <- if (length(part)) "still downloading" else "no file arrived"
+    dl_failed <<- c(dl_failed, id)
+    dl_log[nrow(dl_log) + 1, ] <<- list(demo, screen, id, why, "", 0, secs)
+    note(demo, screen, "DOWNLOAD", sprintf("%s: %s after %d s", id, why, secs))
+    return(invisible(FALSE))
+  }
+  f <- done[1]
+  head <- tryCatch(readChar(f, min(400, file.size(f)), useBytes = TRUE), error = function(e) "")
+  bad <- grepl("Couldn't find parent page|<title>404|^Not Found|^Error|An error has occurred",
+               head, useBytes = TRUE)
+  res <- if (bad) "error page" else "ok"
+  dl_log[nrow(dl_log) + 1, ] <<- list(demo, screen, id, res, basename(f), file.size(f), secs)
+  if (bad) note(demo, screen, "DOWNLOAD", sprintf("%s: %s holds an error page: %s", id,
+                basename(f), gsub("\\s+", " ", substr(head, 1, 120))))
+  else cat(sprintf("  download %s / %s: %s, %d bytes, %d s\n", screen, id, basename(f), file.size(f), secs))
+  invisible(!bad)
+}
+
 cat("Every demo at", width, "by", height, "DPR", dpr, "on", base, "\n")
 b$Page$navigate(base, wait_ = TRUE)
 t <- wait_for(function() isTRUE(run("return !!d.querySelector('a[data-tab]')&&!!w.Shiny&&w.Shiny.shinyapp.isConnected()")), 400)
@@ -123,6 +189,15 @@ for (i in seq_along(demos)) {
       nav(s)
       unlist(run(red_js))
     }, error = function(e) paste("walk:", conditionMessage(e)))
+    if (downloads) {
+      ids <- tryCatch(unlist(run(links_js)), error = function(e) character())
+      for (id in ids) {
+        tryCatch(try_download(demo, s, id),
+                 error = function(e) note(demo, s, "DOWNLOAD", paste(id, "walk:", conditionMessage(e))))
+        idle()
+        seen <- c(seen, tryCatch(unlist(run(red_js)), error = function(e) character()))
+      }
+    }
     if (length(seen)) {
       for (x in unique(seen)) note(demo, s, "RED", x)
       b$screenshot(file.path(out, sprintf("%s_%s.png", demo, s)), wait_ = TRUE)
@@ -133,6 +208,9 @@ for (i in seq_along(demos)) {
 }
 
 utils::write.csv(findings, file.path(out, "findings.csv"), row.names = FALSE)
+utils::write.csv(dl_log, file.path(out, "downloads.csv"), row.names = FALSE)
+if (downloads) cat(sprintf("\nDownloads: %d pressed, %d arrived, %d failed\n", nrow(dl_log),
+                           sum(dl_log$result == "ok"), sum(dl_log$result != "ok")))
 cat(sprintf("\nEvery demo at %dx%d, DPR %s: %d demos, %d screens, %d findings. Output in %s\n",
             width, height, dpr, length(demos), length(screens), nrow(findings), out))
 b$close()
