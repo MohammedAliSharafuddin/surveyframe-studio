@@ -517,6 +517,63 @@ step("demo_restores_as_demo", {
   if (!isTRUE(run("return !!d.getElementById('studio_demo_banner')"))) stop("the reopened demo lost its demo line")
 })
 
+# == Your own files ============================================================
+# A researcher opens the .sframe they saved earlier, as a file from their
+# phone, and downloads it again.
+upload <- function(input_id, name, text, type) {
+  run(sprintf("var inp=d.getElementById('%s');var dt=new w.DataTransfer();
+    dt.items.add(new w.File([%s],%s,{type:'%s'}));inp.files=dt.files;
+    w.jQuery(inp).trigger('change');return 1", input_id, toJSON(text, auto_unbox = TRUE),
+    toJSON(name, auto_unbox = TRUE), type))
+}
+step("open_own_sframe", {
+  own <- file.path(out, "ai_tools.sframe")
+  if (!file.exists(own)) stop("no saved .sframe from the report step")
+  nav("open")
+  upload("instr_file", "Using AI tools for study.sframe", paste(readLines(own, warn = FALSE), collapse = "\n"), "application/json")
+  t <- wait_for(function() grepl("File checked: hash verified", txt(), fixed = TRUE), 60)
+  if (is.na(t)) stop("the saved .sframe did not open as a checked file: ", substr(txt(), 1, 300))
+  idle(); nav("export")
+  f <- press_link("download_sframe_btn", "own_again.sframe")
+  x <- fromJSON(f, simplifyVector = FALSE)
+  if (length(x$items) != 9) note("own_sframe", "ISSUE", sprintf("the downloaded .sframe has %d items, 9 expected", length(x$items)))
+  cat("  opened the saved file and downloaded it again:", length(x$items), "items\n")
+})
+# A Qualtrics export carries 2 rows under its column names, question text
+# and import codes, and its own columns. Both rows must not become responses.
+step("responses_qualtrics_csv", {
+  blank <- readLines(file.path(out, "blank.csv"), warn = FALSE)[1]
+  header <- gsub('^"|"$', "", strsplit(blank, ",")[[1]])
+  dat <- ai_tools_data(header)
+  items <- setdiff(names(dat), c("respondent_id", "started_at", "submitted_at"))
+  n <- nrow(dat)
+  stamp <- format(as.POSIXct("2026-12-01 09:00:00", tz = "UTC") + seq_len(n) * 600, "%Y-%m-%d %H:%M:%S")
+  q <- data.frame(StartDate = stamp, EndDate = stamp, Status = 0, Progress = 100,
+                  "Duration (in seconds)" = 300, Finished = 1, RecordedDate = stamp,
+                  ResponseId = sprintf("R_%04d", seq_len(n)), check.names = FALSE)
+  q <- cbind(q, dat[items])
+  qline <- function(v) { v <- ifelse(is.na(v), "", v); paste0('"', gsub('"', '""', v), '"', collapse = ",") }
+  importid <- c("startDate", "endDate", "status", "progress", "duration", "finished",
+                "recordedDate", "_recordId", paste0("QID", seq_along(items)))
+  lines <- c(qline(names(q)), qline(c("Start Date", "End Date", "Response Type", "Progress",
+                                       "Duration (in seconds)", "Finished", "Recorded Date",
+                                       "Response ID", paste("Question text for", items))),
+             qline(sprintf('{"ImportId":"%s"}', importid)),
+             vapply(seq_len(n), function(i) qline(as.character(unlist(q[i, ]))), ""))
+  writeLines(lines, file.path(out, "qualtrics_export.csv"))
+  nav("responses")
+  upload("resp_file", "qualtrics_export.csv", paste(lines, collapse = "\n"), "text/csv")
+  wait_for(function() grepl("Upload complete", txt()), 30)
+  run("d.getElementById('resp_id_col').value='ResponseId';w.jQuery('#resp_id_col').trigger('change');
+       d.getElementById('resp_time_col').value='RecordedDate';w.jQuery('#resp_time_col').trigger('change');return 1")
+  Sys.sleep(1); run("d.getElementById('load_responses_btn').click();return 1")
+  t <- wait_for(function() grepl("responses loaded|Error:", txt()), 60)
+  msg <- run("return [...d.querySelectorAll('.shiny-notification')].map(z=>z.innerText).join(' | ')")
+  cat("  Qualtrics load:", msg, "\n")
+  if (is.na(t) || !grepl(sprintf("%d responses loaded", n), msg)) stop("the Qualtrics export did not load as ", n, " responses: ", msg)
+  idle()
+})
+
 e <- unique(substr(errs, 1, 200)); e <- e[!grepl("^preload error", e)]
 for (x in e) note("console", "CONSOLE", x)
 utils::write.csv(findings, file.path(out, "findings.csv"), row.names = FALSE)
