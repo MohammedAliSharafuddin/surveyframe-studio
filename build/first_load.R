@@ -85,11 +85,25 @@ cache <- tryCatch(js(paste0(
   "bytes+=len>0?len:(await res.clone().blob()).size;n++;}}return {n:n,bytes:bytes};})()"),
   await = TRUE), error = function(e) list(n = 0, bytes = 0))
 bytes <- net_bytes + (cache$bytes %||% 0)
+controlled <- isTRUE(tryCatch(js("!!navigator.serviceWorker.controller"), error = function(e) FALSE))
+kept_hosts <- tryCatch(js(paste0(
+  "(async function(){var h={};for(const k of await caches.keys()){const c=await caches.open(k);",
+  "for(const r of await c.keys()){var u=new URL(r.url).host;h[u]=(h[u]||0)+1;}}return h;})()"),
+  await = TRUE), error = function(e) list())
+cat("Worker controls the page: ", controlled, ". Files kept by host: ",
+    paste(sprintf("%s %s", names(kept_hosts), unlist(kept_hosts)), collapse = ", "), "\n", sep = "")
 
 cat("Stopping the server and opening the site again\n")
 server$kill()
 Sys.sleep(1)
 offline_secs <- open_timed(timeout = 300)
+if (is.na(offline_secs)) {
+  seen <- tryCatch(js(paste0(
+    "(function(){var f=document.querySelector('iframe');var t=document.body?document.body.innerText:'';",
+    "if(f&&f.contentDocument&&f.contentDocument.body)t+=' | frame: '+f.contentDocument.body.innerText;",
+    "return t.slice(0,600);})()")), error = function(e) conditionMessage(e))
+  cat("The page with the server stopped reads:", seen, "\n")
+}
 b$close()
 
 res <- list(
@@ -98,6 +112,7 @@ res <- list(
   files_kept = cache$n %||% 0,
   slow_3g_download_seconds = round(bytes * 8 / 500e3),
   mobile_4mbit_download_seconds = round(bytes * 8 / 4e6),
+  worker_controls_page = controlled, files_kept_by_host = kept_hosts,
   offline_first_screen_seconds = round(offline_secs, 1),
   opens_offline = !is.na(offline_secs))
 write_json(res, out, auto_unbox = TRUE, pretty = TRUE)

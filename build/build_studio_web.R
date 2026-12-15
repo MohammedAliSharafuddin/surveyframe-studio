@@ -145,6 +145,24 @@ local({
     '  event.waitUntil(caches.open(version + cacheName).then((cache) => Promise.all(\n',
     '    sfPrecache.map((u) => cache.add(new Request(u, { cache: "reload" })).catch(() => null)))));\n',
     '});'))
+  # The R packages that the bundle lacks come from the webR package
+  # repository on another origin, which the worker otherwise passes by.
+  # They are kept too, so the app opens offline after 1 load.
+  sw <- patch_once(sw, '  if (self.location.origin !== url.origin) return;\n', paste0(
+    '  if (self.location.origin !== url.origin) {\n',
+    '    // surveyframe: R packages from the webR repository, kept for offline use.\n',
+    '    if (request.method === "GET" && /^https:\\/\\/(repo|webr)\\.r-wasm\\.org\\//.test(request.url)) {\n',
+    '      event.respondWith((async () => {\n',
+    '        const cache = await caches.open(version + cacheName);\n',
+    '        const hit = await cache.match(request);\n',
+    '        if (hit) return hit;\n',
+    '        const res = await fetch(request);\n',
+    '        if (res.ok) await cache.put(request, res.clone()).catch(() => null);\n',
+    '        return res;\n',
+    '      })());\n',
+    '    }\n',
+    '    return;\n',
+    '  }\n'))
   sw <- patch_once(sw, '\n  if (useCaching) {\n', paste0(
     '\n  // surveyframe: offline after 1 full load.\n',
     '  {\n',
