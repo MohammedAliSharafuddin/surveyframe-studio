@@ -393,6 +393,16 @@ step("report_export", {
   x <- fromJSON(s, simplifyVector = FALSE)
   cat("  .sframe:", length(x$items), "items,", length(x$scales), "scales,", length(x$analysis_plan), "plan entries\n")
 })
+# The browser stops an idle service worker after about 30 seconds, and the
+# restarted worker no longer knows the open app, so a later download came
+# back 404. Stop the worker as the browser would, then download again.
+step("download_after_worker_restart", {
+  b$ServiceWorker$enable()
+  b$ServiceWorker$stopAllWorkers()
+  Sys.sleep(1)
+  fetch_link("download_report_btn", "report_after_restart.html")
+  cat("  the report downloads after the worker restarts\n")
+})
 step("references", { nav("references") })
 step("amendments", { nav("amendments") })
 
