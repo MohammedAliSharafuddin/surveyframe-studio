@@ -227,13 +227,27 @@ step("open_blank", {
   run("w.indexedDB.deleteDatabase('app'+w.hashCode('surveyframe-studio-own'));return 1")
   b$Page$reload(); Sys.sleep(2)
   wait_for(function() isTRUE(run("return !!w.Shiny&&w.Shiny.shinyapp.isConnected()")), 300); idle()
-  if (!grepl("No questionnaire open", txt())) note("open", "ISSUE", "blank start does not say No questionnaire open")
+  # The blank-start line sits in the builder's empty list, inside design_frame.
+  wait_for(function() isTRUE(run("return !!BD&&!!BD.getElementById('itemList')")), 60)
+  said <- paste(txt(), gsub("\\s+", " ", run("return BD?BD.body.innerText:''") %||% ""))
+  if (!grepl("No questionnaire open", said)) note("open", "ISSUE", "blank start does not say No questionnaire open")
 })
 
 # == Design ====================================================================
-step("design_empty", { nav("design"); wait_for(function() isTRUE(run("return !!B&&!!B.qAdd")), 60) })
+step("design_empty", {
+  nav("design"); wait_for(function() isTRUE(run("return !!B&&!!B.qAdd")), 60)
+  # A blank start cues Survey settings 3 times until the first tap on it.
+  cue <- run("var s=BD.getElementById('settingsBtn');if(!s)return null;var c=B.getComputedStyle(s);
+    return {on:s.classList.contains('sf-cue'),name:c.animationName,count:c.animationIterationCount}")
+  if (!isTRUE(cue$on)) note("cue", "ISSUE", "Survey settings shows no cue at a blank start")
+  else cat(sprintf("  Survey settings cue: %s, played %s times\n", cue$name, cue$count))
+  if (isTRUE(cue$on) && !identical(cue$count, "3")) note("cue", "ISSUE", sprintf("cue plays %s times, 3 expected", cue$count))
+})
 step("settings_general", {
-  run("B.openSettings('meta');setv('s-title','Using AI tools for study');
+  run("B.openSettings('meta');return 1")
+  gone <- run("var s=BD.getElementById('settingsBtn');return {on:!!s&&s.classList.contains('sf-cue'),kept:B.localStorage.getItem('sf_cue_done')}")
+  if (isTRUE(gone$on) || !identical(gone$kept, "1")) note("cue", "ISSUE", "the first tap on Survey settings did not end the cue")
+  run("setv('s-title','Using AI tools for study');
        setv('s-desc','A technology acceptance survey of how university students use AI tools for study. Demonstration with simulated responses.');return 1")
 })
 step("settings_study", {
