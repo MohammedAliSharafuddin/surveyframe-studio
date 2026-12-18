@@ -40,12 +40,16 @@ if (dir.exists(file.path(app_path, "www"))) {
   shiny::addResourcePath("sfstudio", file.path(app_path, "www"))
 }
 # Optional packages the browser build needs: psych for reliability and EFA,
-# MASS and nnet for the ordinal and multinomial models. Named here so
-# Shinylive installs them. They are attached by surveyframe as it needs them.
+# GPArotation for omega, MASS and nnet for the ordinal and multinomial models,
+# logistf for Firth logistic regression and naniar for the missing-data test.
+# Named here so Shinylive installs them. surveyframe attaches them as needed.
 if (FALSE) {
   library(psych)
   library(MASS)
   library(nnet)
+  library(GPArotation)
+  library(logistf)
+  library(naniar)
 }
 
 builder_dir <- system.file("builder", package = "surveyframe")

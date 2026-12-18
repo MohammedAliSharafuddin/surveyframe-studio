@@ -91,13 +91,16 @@ nav <- function(tab) {
   idle()
 }
 # Red errors on the screen that is open: an output that stopped with an
-# error (a validate() message is grey, so it is left out) and an error
-# notification.
+# error (a validate() message is grey, so it is left out), an error
+# notification, and a result that says an R package is missing from the
+# browser bundle. The small_sample demo's Firth RQ showed "Package 'logistf'
+# needed" as result text, which the first 2 checks passed by.
 red_js <- "var s=d.querySelector('[id^=\"screen-\"].active')||d.body;
   var o=[...s.querySelectorAll('.shiny-output-error')].filter(e=>!e.classList.contains('shiny-output-error-validation')&&e.offsetParent!==null)
     .map(e=>'output '+(e.id||e.closest('[id]')&&e.closest('[id]').id||'')+': '+e.innerText.trim().replace(/\\s+/g,' ').slice(0,200));
   var n=[...d.querySelectorAll('.shiny-notification-error')].map(e=>'notification: '+e.innerText.trim().replace(/\\s+/g,' ').slice(0,200));
-  return o.concat(n);"
+  var p=(s.innerText.match(/Package '[^']+' needed[^\\n]{0,80}/g)||[]).map(t=>'missing package: '+t);
+  return o.concat(n).concat(p);"
 
 # Every download link on the open screen that a person could press: shown,
 # with a file address, and not marked disabled.
