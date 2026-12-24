@@ -401,14 +401,26 @@ step("plan_saved_to_studio", {
 })
 step("report_plan_export", {
   nav("export")
-  p <- fetch_link("download_report_btn", "pre_analysis_plan.html")
-  if (!grepl("RQ1", p)) note("plan_export", "ISSUE", "the pre-analysis plan does not show RQ1")
+  # The first export asks, since it fixes the questionnaire. Its Export
+  # button is the download.
+  run("d.getElementById('plan_export_ask').click();return 1")
+  t <- wait_for(function() isTRUE(run("var a=d.getElementById('plan_export_confirm');return !!a&&a.getClientRects().length>0&&!!a.href&&!a.classList.contains('disabled')")), 30)
+  if (is.na(t)) stop("the question before the first plan export did not open")
+  Sys.sleep(1)
+  p <- paste(readLines(press_link("plan_export_confirm", "pre_analysis_plan.html"), warn = FALSE), collapse = "\n")
+  # The plan numbers the questions itself, so look for their wording.
+  for (q in c("To what extent do Perceived Usefulness and Perceived Ease of Use predict", "Is there a difference in Behavioural Intention between undergraduate"))
+    if (!grepl(q, p, fixed = TRUE)) note("plan_export", "ISSUE", paste("the pre-analysis plan does not show:", q))
 })
 
 # == Collect ===================================================================
-step("collect", {
+# getClientRects() counts a button pinned to the foot of a phone, which has
+# no offsetParent. The survey file is locked until a test answer passes on Host.
+step("collect_locked", {
   nav("collect")
-  fetch_link("collect_survey_dl", "survey.html")
+  locked <- run("var a=d.getElementById('collect_survey_dl_locked'),b=d.getElementById('collect_survey_dl');
+    return {locked:!!a&&a.getClientRects().length>0&&a.disabled,open:!!b&&b.getClientRects().length>0}")
+  if (!isTRUE(locked$locked) || isTRUE(locked$open)) note("collect", "ISSUE", "the survey file is offered before a Host test passed")
 })
 # The Apps Script collector is step 1 of the Sheet route on Host, once the
 # sheet's address is in.
@@ -418,6 +430,30 @@ step("host_collector", {
   Sys.sleep(1); idle()
   g <- fetch_link("collect_gs_dl", "collector.gs")
   if (!grepl("1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg", g, fixed = TRUE)) note("host_collector", "ISSUE", "the Apps Script does not carry the sheet's address")
+})
+# A stand-in answers the Host test inside this browser, as the collector
+# does after a good test, so the walk stores nothing on a real Sheet. It
+# shows that Studio opens Collect after a pass. It says nothing about a
+# deployed web app, which has its own test by hand.
+step("host_test_stand_in", {
+  run("var u='https://script.google.com/macros/s/WALK-STAND-IN/exec',real=w.fetch;w.sfWalkSent=null;
+    w.fetch=function(a,o){if(String(a)!==u)return real.apply(w,arguments);w.sfWalkSent=JSON.parse(o.body);
+      return Promise.resolve(new w.Response(JSON.stringify({status:'ok',test:true,literal:true,missing:[]})));};
+    var e=d.getElementById('collect_endpoint');e.value=u;w.jQuery(e).trigger('change');return 1")
+  t <- wait_for(function() isTRUE(run("var x=d.getElementById('host_test_btn');return !!x&&x.getClientRects().length>0")), 30)
+  if (is.na(t)) stop("Send a test answer did not show once an address was in")
+  Sys.sleep(1); idle()
+  run("d.getElementById('host_test_btn').click();return 1")
+  t <- wait_for(function() grepl("The test passed", run("return (d.getElementById('host_test_status')||{}).innerText||''")), 30)
+  if (is.na(t)) stop("the Host test did not pass: ", run("return (d.getElementById('host_test_status')||{}).innerText||''"))
+  if (!identical(run("return (w.sfWalkSent||{}).__surveyframe_action||''"), "test")) note("host", "ISSUE", "the Host test did not send a test answer")
+})
+step("collect", {
+  nav("collect")
+  t <- wait_for(function() isTRUE(run("var a=d.getElementById('collect_survey_dl');return !!a&&a.getClientRects().length>0&&!a.classList.contains('disabled')")), 30)
+  if (is.na(t)) stop("the survey file stayed locked after the Host test passed")
+  s <- fetch_link("collect_survey_dl", "survey.html")
+  if (!grepl("WALK-STAND-IN", s, fixed = TRUE)) note("collect", "ISSUE", "the survey file does not carry the web app address")
 })
 
 # == Responses =================================================================
@@ -438,8 +474,10 @@ step("responses_upload", {
   run("d.getElementById('resp_id_col').value='respondent_id';w.jQuery('#resp_id_col').trigger('change');
        d.getElementById('resp_time_col').value='submitted_at';w.jQuery('#resp_time_col').trigger('change');return 1")
   Sys.sleep(1); run("d.getElementById('load_responses_btn').click();return 1")
-  t <- wait_for(function() grepl("Responses loaded|80 Respondents", txt()), 60)
+  # Studio opens Quality once the file is read. The first check there can fetch 31.2 MB.
+  t <- wait_for(function() grepl("Responses loaded|80 Respondents", txt()), 240)
   if (is.na(t)) stop("responses did not load: ", substr(txt(), 1, 400))
+  cat(sprintf("  responses shown after %.0f s\n", t))
   idle()
 })
 
@@ -523,7 +561,7 @@ step("reload_restores", {
   t <- wait_for(function() identical(run("return d.body.getAttribute('data-sfweb-restored')"), "true"), 60)
   if (is.na(t)) stop("saved work did not come back after reload")
   nav("quality")
-  t2 <- wait_for(function() grepl("80 Respondents", txt()) && grepl("9 Items", txt()), 40)
+  t2 <- wait_for(function() grepl("80 Respondents", txt()) && grepl("9 Answer columns", txt()), 40)
   if (is.na(t2)) note("autosave", "ISSUE", "after reload the questionnaire or responses are missing")
 })
 
@@ -533,6 +571,10 @@ step("reload_restores", {
 step("demo_restores_as_demo", {
   nav("open")
   run("var w=d.defaultView;w.$('#start_demo_pick').val('two_group').trigger('change');setTimeout(function(){w.$('#start_demo_btn').click()},300);return 1")
+  # A saved questionnaire is open, so Studio asks first.
+  t <- wait_for(function() isTRUE(run("var x=d.getElementById('open_demo_confirm');return !!x&&x.offsetParent!==null")), 30)
+  if (is.na(t)) note("demo", "ISSUE", "Studio did not ask before a demo replaced the open questionnaire")
+  else { Sys.sleep(1); run("d.getElementById('open_demo_confirm').click();return 1") }
   t <- wait_for(function() isTRUE(run("return !!d.getElementById('studio_demo_banner')")), 60)
   if (is.na(t)) stop("the two_group demo did not open")
   Sys.sleep(4)
