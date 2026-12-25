@@ -163,6 +163,17 @@ sfweb_hook <- function(env) {
     if (!is.null(rv$builder)) sync_builder_inputs(rv$builder)
     screen <- state$active_screen %||% "open"
     switch_tab(screen)
+    rv$store_pending <- FALSE
+  }
+
+  # The dated note on return, or the plain sentence where the package cannot
+  # say the dates.
+  return_note <- function(state) {
+    if (is.null(state$demo) && exists("sframe_studio_return_message", envir = env, inherits = TRUE)) {
+      return(get("sframe_studio_return_message", envir = env)(
+        state$instrument$meta$title, state$work, isolate(input$sf_tz_offset)))
+    }
+    "Your saved work from your last visit is open again."
   }
 
   observeEvent(input$sfweb_query, once = TRUE, {
@@ -211,19 +222,14 @@ sfweb_hook <- function(env) {
     if (!nzchar(value) || identical(value, last_written) || restored || user_saved) return()
     state <- tryCatch(sfweb_unpack(value), error = function(e) NULL)
     if (is.null(state)) return()
-    on.exit(rv$store_pending <- FALSE)
     restored <<- TRUE
     last_written <<- value
     apply_state(state)
     session$sendCustomMessage("sfweb-restored", TRUE)
-    if (!is.null(state$instrument)) {
-      # Named with its dates where the package can say them.
-      said <- if (is.null(state$demo) && exists("sframe_studio_return_message", envir = env, inherits = TRUE)) {
-        get("sframe_studio_return_message", envir = env)(
-          state$instrument$meta$title, state$work, isolate(input$sf_tz_offset))
-      } else "Your saved work from your last visit is open again."
-      showNotification(said, type = "message", duration = 12)
-    }
+    # A note that cannot be written never stops the work from opening.
+    if (!is.null(state$instrument)) showNotification(
+      tryCatch(return_note(state), error = function(e) "Your saved work from your last visit is open again."),
+      type = "message", duration = 12)
   }, ignoreInit = FALSE)
 
   # Autosave: any change to the work is written into the hidden input, and
