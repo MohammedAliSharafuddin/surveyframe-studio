@@ -200,7 +200,7 @@ sfweb_hook <- function(env) {
     last_written <<- value
     apply_state(state)
     session$sendCustomMessage("sfweb-restored", TRUE)
-    showNotification("Your saved work from your last visit is open again.",
+    if (!is.null(state$instrument)) showNotification("Your saved work from your last visit is open again.",
                      type = "message")
   }, ignoreInit = FALSE)
 
