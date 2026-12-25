@@ -72,7 +72,9 @@ sfweb_pack <- function(rv) {
     session_only = rv$session_only,
     # Host and Collect: the Sheet link, the test that passed and the shared
     # link, by study. They stay in this browser.
-    collect = rv$collect
+    collect = rv$collect,
+    # When the study last changed and when a copy was downloaded.
+    work = rv$work
   )
   raw <- memCompress(serialize(state, NULL), type = "gzip")
   jsonlite::base64_enc(raw)
@@ -151,6 +153,7 @@ sfweb_hook <- function(env) {
     if (!is.null(state$session_only)) rv$session_only <- state$session_only
     # Work saved by an earlier version holds no `collect`.
     if (!is.null(state$collect)) rv$collect <- state$collect
+    if (!is.null(state$work)) rv$work <- state$work
     # Work that came from R in an earlier visit is that visit's saved work,
     # where the package can say so.
     if (is.null(state$demo) && identical(state$open_verification, "r") &&
@@ -213,8 +216,14 @@ sfweb_hook <- function(env) {
     last_written <<- value
     apply_state(state)
     session$sendCustomMessage("sfweb-restored", TRUE)
-    if (!is.null(state$instrument)) showNotification("Your saved work from your last visit is open again.",
-                     type = "message")
+    if (!is.null(state$instrument)) {
+      # Named with its dates where the package can say them.
+      said <- if (is.null(state$demo) && exists("sframe_studio_return_message", envir = env, inherits = TRUE)) {
+        get("sframe_studio_return_message", envir = env)(
+          state$instrument$meta$title, state$work, isolate(input$sf_tz_offset))
+      } else "Your saved work from your last visit is open again."
+      showNotification(said, type = "message", duration = 12)
+    }
   }, ignoreInit = FALSE)
 
   # Autosave: any change to the work is written into the hidden input, and
@@ -223,7 +232,7 @@ sfweb_hook <- function(env) {
   # change, and a stored state is never overwritten by the opening one. A
   # change of screen alone does not count as a change of the work.
   state_now <- reactive({
-    rv$builder; rv$instrument; rv$responses; rv$active_screen; rv$demo; rv$collect
+    rv$builder; rv$instrument; rv$responses; rv$active_screen; rv$demo; rv$collect; rv$work
     list(content = list(rv$builder, rv$instrument, rv$responses, rv$collect),
          packed = tryCatch(sfweb_pack(rv), error = function(e) NULL))
   }) |> debounce(800)
@@ -278,7 +287,14 @@ sfweb_head <- tags$head(
         Shiny.setInputValue('sfweb_query', pageQuery());
       });
       Shiny.addCustomMessageHandler('sfweb-entry', function (id) { entry = id; });
+      var askedToKeep = false;
       Shiny.addCustomMessageHandler('sfweb-saved', function (n) {
+        // Asked once, after the first save: the browser then keeps this
+        // site's storage when the disk runs low. A browser may say no.
+        if (!askedToKeep && navigator.storage && navigator.storage.persist) {
+          askedToKeep = true;
+          navigator.storage.persist().catch(function () {});
+        }
         document.body.setAttribute('data-sfweb-saved', String(Date.now()));
       });
       Shiny.addCustomMessageHandler('sfweb-restored', function (x) {
