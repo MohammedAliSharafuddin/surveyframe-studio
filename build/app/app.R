@@ -69,7 +69,10 @@ sfweb_pack <- function(rv) {
     demo = rv$demo,
     locked = rv$locked,
     written = rv$written,
-    session_only = rv$session_only
+    session_only = rv$session_only,
+    # Host and Collect: the Sheet link, the test that passed and the shared
+    # link, by study. They stay in this browser.
+    collect = rv$collect
   )
   raw <- memCompress(serialize(state, NULL), type = "gzip")
   jsonlite::base64_enc(raw)
@@ -133,6 +136,9 @@ sfweb_hook <- function(env) {
   started <- FALSE
   restored <- FALSE
   user_saved <- FALSE
+  # Until the store has answered, a draft that Design sends could take the
+  # place of the saved work still being read. Studio asks Design to wait.
+  rv$store_pending <- TRUE
 
   apply_state <- function(state) {
     rv$builder <- state$builder %||% builder_state_from_instrument(state$instrument)
@@ -143,6 +149,8 @@ sfweb_hook <- function(env) {
     if (!is.null(state$locked)) rv$locked <- state$locked
     if (!is.null(state$written)) rv$written <- state$written
     if (!is.null(state$session_only)) rv$session_only <- state$session_only
+    # Work saved by an earlier version holds no `collect`.
+    if (!is.null(state$collect)) rv$collect <- state$collect
     # Work that came from R in an earlier visit is that visit's saved work,
     # where the package can say so.
     if (is.null(state$demo) && identical(state$open_verification, "r") &&
@@ -184,10 +192,14 @@ sfweb_hook <- function(env) {
           type = "warning", duration = NULL)
       }
     }
-    initial_content <<- isolate(list(rv$builder, rv$instrument, rv$responses))
+    initial_content <<- isolate(list(rv$builder, rv$instrument, rv$responses, rv$collect))
     started <<- TRUE
     session$sendCustomMessage("sfweb-entry", paste0(STORE_PREFIX, entry))
     start_store(paste0(STORE_PREFIX, entry), input, output, session)
+    # An empty store sends nothing, so the wait ends by itself.
+    later::later(function() shiny::withReactiveDomain(session, {
+      if (isTRUE(isolate(rv$store_pending))) rv$store_pending <- FALSE
+    }), 6)
   })
 
   # A value arriving from the store, being saved work from an earlier visit.
@@ -196,6 +208,7 @@ sfweb_hook <- function(env) {
     if (!nzchar(value) || identical(value, last_written) || restored || user_saved) return()
     state <- tryCatch(sfweb_unpack(value), error = function(e) NULL)
     if (is.null(state)) return()
+    on.exit(rv$store_pending <- FALSE)
     restored <<- TRUE
     last_written <<- value
     apply_state(state)
@@ -210,8 +223,8 @@ sfweb_hook <- function(env) {
   # change, and a stored state is never overwritten by the opening one. A
   # change of screen alone does not count as a change of the work.
   state_now <- reactive({
-    rv$builder; rv$instrument; rv$responses; rv$active_screen; rv$demo
-    list(content = list(rv$builder, rv$instrument, rv$responses),
+    rv$builder; rv$instrument; rv$responses; rv$active_screen; rv$demo; rv$collect
+    list(content = list(rv$builder, rv$instrument, rv$responses, rv$collect),
          packed = tryCatch(sfweb_pack(rv), error = function(e) NULL))
   }) |> debounce(800)
 
